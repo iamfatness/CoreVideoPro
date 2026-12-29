@@ -64,6 +64,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <array>
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -134,6 +136,28 @@ class MediaCore {
  public:
   using SnapshotDeferrer = std::function<rpc::Json(std::unique_ptr<CoreStateCapture>, SnapshotProjection)>;
   void setSnapshotDeferrer(SnapshotDeferrer deferrer) { snapshotDeferrer_ = std::move(deferrer); }
+  // #1705: the request the command loop is about to apply (steady and UTC ms); the
+  // graphics layer keeps it with the exit a Hide starts (programExitTiming).
+  void noteRequestReceived(const graphics::GraphicsInstances::RequestStamp& stamp) { graphicsInstances_.setRequestStamp(stamp); }
+  // #1705: the reply path, from the threads that own it (no coreMutex): the response
+  // assembler reports each reply it built, the stdout writer each response it wrote (by
+  // the steady ms it was queued at). The render tick matches them (FIFO) and hands them
+  // to the graphics layer.
+  void noteReplyAssembled(double requestReceivedMs, const graphics::GraphicsInstances::ReplyStamp& reply) {
+    if (requestReceivedMs <= 0) return;
+    std::lock_guard<std::mutex> lock(replyStampsMutex_);
+    replyStamps_.emplace_back(requestReceivedMs, reply);
+    while (replyStamps_.size() > 64) replyStamps_.pop_front();
+  }
+  // Stdout writer thread: response `sequence` (its queue position) reached the pipe.
+  // Lock-free and allocation-free (a fixed ring, seqlock-published).
+  void noteResponseWritten(uint64_t sequence, double writtenMs) noexcept {
+    auto& slot = writtenRing_[sequence % writtenRing_.size()];
+    slot.sequence.store(0, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    slot.atMs.store(writtenMs, std::memory_order_relaxed);
+    slot.sequence.store(sequence, std::memory_order_release);
+  }
   // Production startup only (main.cpp): the built-in style packs under
   // graphicsPacksDirectory() join the graphics catalog (slice 11).
   bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
@@ -1302,6 +1326,31 @@ class MediaCore {
   // Monotonic compositor animation clock (ms), advanced each render tick, that
   // drives overlay keyPhase progress deterministically.
   graphics::GraphicsInstances graphicsInstances_;
+  // #1705: Program frames the output worker took from the Program buffer, with the
+  // steady ms it took them (it runs without coreMutex); the render tick hands them to
+  // graphicsInstances_.noteDelivered under coreMutex.
+  // Output worker: each Program frame it took from the buffer, in a fixed ring indexed by
+  // frame number (seqlock-published: no lock, no allocation on the output path). The
+  // render tick reads the slot of each exit's start frame under coreMutex.
+  struct StampSlot {
+    std::atomic<int64_t> frame{0};
+    std::atomic<uint64_t> sequence{0};
+    std::atomic<double> atMs{0};
+  };
+  std::array<StampSlot, 256> deliveredRing_{};
+  std::array<StampSlot, 256> writtenRing_{};  // by response sequence
+  static bool readStamp(const StampSlot& slot, int64_t frame, uint64_t sequence, double& atMs) noexcept {
+    const auto key = [&] { return frame != 0 ? slot.frame.load(std::memory_order_acquire)
+                                             : static_cast<int64_t>(slot.sequence.load(std::memory_order_acquire)); };
+    const int64_t want = frame != 0 ? frame : static_cast<int64_t>(sequence);
+    if (key() != want) return false;
+    atMs = slot.atMs.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return key() == want && atMs > 0;
+  }
+  std::mutex replyStampsMutex_;  // the response assembler's replies (not the output path)
+  std::deque<std::pair<double, graphics::GraphicsInstances::ReplyStamp>> replyStamps_;
+  double tickStartMs_ = 0, tickPlanBuiltMs_ = 0;  // #1705: this render tick
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()

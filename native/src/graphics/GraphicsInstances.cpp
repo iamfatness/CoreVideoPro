@@ -1785,6 +1785,11 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       if (fact.exiting && instance.program && instance.program->number == fact.revision && instance.exitStartFrame == 0 &&
           frame.frameNumber > 0) {
         instance.exitStartFrame = frame.frameNumber; changed = true;
+        if (instance.exitTiming.firstDrawRenderedMs == 0) instance.exitTiming.firstDrawRenderedMs = monotonicMs_();
+        if (tickFrame_ == frame.frameNumber) {
+          instance.exitTiming.firstDrawTickStartMs = tickStartMs_;
+          instance.exitTiming.firstDrawPlanBuiltMs = tickPlanBuiltMs_;
+        }
       }
       continue;
     }
@@ -2349,6 +2354,31 @@ double GraphicsInstances::exitDurationMs(const Revision& revision) {
       (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
 }
 
+std::vector<int64_t> GraphicsInstances::exitFramesAwaitingDelivery() const {
+  std::vector<int64_t> frames;
+  for (const auto& [id, instance] : instances_)
+    if (instance.exitStartFrame > 0 && instance.exitTiming.firstDrawDeliveredMs == 0) frames.push_back(instance.exitStartFrame);
+  return frames;
+}
+
+void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
+  if (frameNumber <= 0) return;
+  bool changed = false;
+  for (auto& [id, instance] : instances_)
+    if (instance.exitStartFrame == frameNumber && instance.exitTiming.firstDrawDeliveredMs == 0) {
+      instance.exitTiming.firstDrawDeliveredMs = deliveredMs; changed = true;
+    }
+  if (changed) publish();
+}
+
+void GraphicsInstances::noteReply(double requestReceivedMs, const ReplyStamp& reply) {
+  if (requestReceivedMs <= 0) return;
+  bool changed = false;
+  for (auto& [id, instance] : instances_)
+    if (instance.exitTiming.request.receivedMs == requestReceivedMs) { instance.exitTiming.reply = reply; changed = true; }
+  if (changed) publish();
+}
+
 void GraphicsInstances::clearProgram(Instance& instance) {
   endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
@@ -2447,7 +2477,12 @@ void GraphicsInstances::startHide(Instance& instance) {
   // Only a hide that starts a NEW exit clears the start frame (set again by the first
   // frame drawn exiting, observe): an instance already exiting keeps its real start.
   const auto before = motionPhase(instance, now);
-  if (before != "exiting" && before != "hidden") instance.exitStartFrame = 0;
+  if (before != "exiting" && before != "hidden") {
+    instance.exitStartFrame = 0;
+    instance.exitTiming = {};
+    instance.exitTiming.request = requestStamp_;
+    instance.exitTiming.appliedMs = now;
+  }
   if (layered(*instance.program)) instance.layered.hide(now);
   else instance.timeline.hide(instance.program->exit.scaled(instance.program->speed), now);
 }
@@ -2795,6 +2830,22 @@ void GraphicsInstances::publish() {
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"programExitMs", instance.program ? exitDurationMs(*instance.program) : 0.},
       {"programExitStartFrame", instance.program ? double(instance.exitStartFrame) : 0.},
+      {"programExitTiming", instance.program && instance.exitTiming.appliedMs > 0 ? Json(Json::Object{
+          {"requestReceivedMs", instance.exitTiming.request.receivedMs},
+          {"requestReceivedUtcMs", instance.exitTiming.request.receivedUtcMs},
+          {"requestDequeuedMs", instance.exitTiming.request.dequeuedMs},
+          {"coreAcquiredMs", instance.exitTiming.request.coreAcquiredMs},
+          {"appliedMs", instance.exitTiming.appliedMs},
+          {"firstDrawFrame", double(instance.exitStartFrame)},
+          {"firstDrawTickStartMs", instance.exitTiming.firstDrawTickStartMs},
+          {"firstDrawPlanBuiltMs", instance.exitTiming.firstDrawPlanBuiltMs},
+          {"firstDrawRenderedMs", instance.exitTiming.firstDrawRenderedMs},
+          {"firstDrawDeliveredMs", instance.exitTiming.firstDrawDeliveredMs},
+          {"replyAssembleStartMs", instance.exitTiming.reply.assembleStartMs},
+          {"replyProjectedMs", instance.exitTiming.reply.projectedMs},
+          {"replySerializedMs", instance.exitTiming.reply.serializedMs},
+          {"replyEnqueuedMs", instance.exitTiming.reply.enqueuedMs},
+          {"replyWrittenMs", instance.exitTiming.reply.writtenMs}}) : Json{}},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

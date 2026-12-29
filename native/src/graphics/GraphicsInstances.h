@@ -43,6 +43,31 @@ class GraphicsInstances {
   void append(modules::CompositorRenderPlan& plan, bool preview,
               const std::vector<modules::VideoFrame>& frames = {}, ScopePass scope = ScopePass::All) const;
   void observe(const modules::ProgramFrame& frame);
+  // #1705: the latency trace of a Hide, on the core's steady clock (ms). The command
+  // loop stamps the request it is about to apply (setRequestStamp, before each batch);
+  // a Hide that starts a new exit keeps it with its apply time; observe() adds the
+  // first exiting frame's render time and noteDelivered() its Program-buffer delivery.
+  // Published per instance as programExitTiming.
+  struct RequestStamp {
+    double receivedMs = 0, receivedUtcMs = 0, dequeuedMs = 0, coreAcquiredMs = 0;
+  };
+  void setRequestStamp(const RequestStamp& stamp) { requestStamp_ = stamp; }
+  void noteDelivered(int64_t frameNumber, double deliveredMs);
+  // The render tick that is about to be observed: when it started and when its plan was
+  // built (a Hide applied after the plan misses this frame). Call before observe().
+  void noteTick(int64_t frameNumber, double tickStartMs, double planBuiltMs) {
+    tickFrame_ = frameNumber; tickStartMs_ = tickStartMs; tickPlanBuiltMs_ = planBuiltMs;
+  }
+  // The reply to the request that started an exit: assembled (snapshot projected and
+  // serialized off coreMutex), queued for stdout, written to the pipe.
+  struct ReplyStamp {
+    double assembleStartMs = 0, projectedMs = 0, serializedMs = 0, enqueuedMs = 0, writtenMs = 0;
+    uint64_t responseSequence = 0;  // its position in the stdout response queue (matches the write exactly)
+  };
+  // Program frames an exit started on whose delivery is not stamped yet (the render
+  // tick looks each up in the output worker's lock-free delivery ring).
+  std::vector<int64_t> exitFramesAwaitingDelivery() const;
+  void noteReply(double requestReceivedMs, const ReplyStamp& reply);
   void advanceCrawls();
   void observeSources(const std::vector<modules::ZoomEngineParticipant>& roster, uint64_t sessionEpoch,
                           const std::vector<modules::VideoFrame>& frames = {},
@@ -290,6 +315,13 @@ class GraphicsInstances {
     // The Program frame its current exit started on: the first draw-submitted fact
     // drawn exiting after a Hide (0 until then; a new entrance clears it).
     int64_t exitStartFrame = 0;
+    // #1705: the latency trace of the current exit (0 = not reached yet).
+    struct ExitTiming {
+      RequestStamp request;
+      double appliedMs = 0, firstDrawRenderedMs = 0, firstDrawDeliveredMs = 0;
+      double firstDrawTickStartMs = 0, firstDrawPlanBuiltMs = 0;
+      ReplyStamp reply;
+    } exitTiming;
     // Entrances started on Program (W6): +1 each time the graphic's entrance motion starts. Monotonic, so a replayed entrance
     // shows up in any later snapshot however short it was; an Update without a trigger never moves it.
     uint64_t entrances = 0;
@@ -545,6 +577,9 @@ class GraphicsInstances {
   bool automationApplying_=false;
   uint64_t automationSequence_=0;
   std::function<double()> monotonicMs_;
+  RequestStamp requestStamp_;  // #1705: the request being applied
+  int64_t tickFrame_ = 0;
+  double tickStartMs_ = 0, tickPlanBuiltMs_ = 0;
   std::map<std::string, Instance> instances_;
   struct Operation { std::string clientId, requestId, fingerprint; rpc::Json result; double admittedMs=0; };
   std::deque<Operation> operations_;

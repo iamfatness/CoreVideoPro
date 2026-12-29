@@ -11,14 +11,20 @@ namespace corevideo::rpc {
 class ResponseAssemblyLane {
  public:
   using Assemble = std::function<Json(const core::CoreStateCapture&, core::SnapshotProjection)>;
-  using Deliver = std::function<void(std::string)>;
+  using Deliver = std::function<uint64_t(std::string)>;  // returns the response's queue position
   struct Job {
     Json response;
     std::unique_ptr<core::CoreStateCapture> capture;
     core::SnapshotProjection kind = core::SnapshotProjection::Session;
     std::string field;
     std::chrono::steady_clock::time_point submittedAt;
+    double requestReceivedMs = 0;  // #1705: the request this reply answers (steady ms)
   };
+  // #1705: called on the assembly thread after each reply is queued for stdout.
+  using Observe = std::function<void(const Job&, std::chrono::steady_clock::time_point started,
+      std::chrono::steady_clock::time_point projected, std::chrono::steady_clock::time_point serialized,
+      std::chrono::steady_clock::time_point enqueued, uint64_t responseSequence)>;
+  void setObserver(Observe observe) { observe_ = std::move(observe); }
   ResponseAssemblyLane(Assemble assemble, Deliver deliver)
       : assemble_(std::move(assemble)), deliver_(std::move(deliver)), worker_([this] { run(); }) {}
   ~ResponseAssemblyLane() { finish(); }
@@ -56,8 +62,9 @@ class ResponseAssemblyLane {
         const auto projectedAt = std::chrono::steady_clock::now();
         auto serialized = Json(std::move(object)).stringify();
         const auto serializedAt = std::chrono::steady_clock::now();
-        deliver_(std::move(serialized));
+        const auto responseSequence = deliver_(std::move(serialized));
         const auto deliveredAt = std::chrono::steady_clock::now();
+        if (observe_) observe_(*job, started, projectedAt, serializedAt, deliveredAt, responseSequence);
         const auto us = [](auto elapsed) { return static_cast<long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()); };
         core::nativeVerboseLogf("[response-timing] assembly_queue_us=%lld project_us=%lld serialize_us=%lld enqueue_us=%lld\n",
@@ -72,6 +79,7 @@ class ResponseAssemblyLane {
   }
   Assemble assemble_;
   Deliver deliver_;
+  Observe observe_;
   std::mutex mutex_;
   std::condition_variable ready_;
   std::unique_ptr<Job> pending_;

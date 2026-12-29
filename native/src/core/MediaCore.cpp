@@ -6284,6 +6284,7 @@ void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnch
 
 void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnchorNs,
                                   RenderEngineInputs inputs) {
+  tickStartMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   modules_.compositor->setProgramProductionTiming(productionSlot, productionAnchorNs);
   modules_.compositor->beginMonitorTick(!multiviewSources_.empty() || multiviewLayoutMode_ != "grid");
   // Sample file media on the scheduled content slot, before Program buffering.
@@ -6889,6 +6890,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   graphicsInstances_.advanceCrawls();
   observeSmartMoveStart(videoFrames);
   auto renderPlan = buildCompositorRenderPlan(videoFrames);
+  tickPlanBuiltMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const double animationNowMs = static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count()) / 1000.0;
   // THE TAKE HAND-OFF (owner report 2026-09-09: a gallery taken from preview to
@@ -7264,7 +7266,30 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // Tile plates (P4): presence from the Program plan as rendered, after the
   // Tiles wall advance; the next tick's plates fade from it.
   graphicsInstances_.observeTiles(renderPlan, &videoFrames);
+  graphicsInstances_.noteTick(producedFrame.frameNumber, tickStartMs_, tickPlanBuiltMs_);
   graphicsInstances_.observe(producedFrame);
+  {  // #1705: replies built and written since the last tick. A reply was queued between its
+     // serialization and the end of its enqueue; the first write queued in that span is it.
+    std::deque<std::pair<double, graphics::GraphicsInstances::ReplyStamp>> ready;
+    {
+      std::lock_guard<std::mutex> stampLock(replyStampsMutex_);
+      for (auto it = replyStamps_.begin(); it != replyStamps_.end();) {
+        auto& reply = it->second;
+        double writtenMs = 0;
+        if (reply.responseSequence > 0 && readStamp(writtenRing_[reply.responseSequence % writtenRing_.size()], 0,
+                                                    reply.responseSequence, writtenMs))
+          reply.writtenMs = writtenMs;
+        if (reply.writtenMs > 0) { ready.push_back(*it); it = replyStamps_.erase(it); } else ++it;
+      }
+    }
+    for (const auto& [receivedMs, reply] : ready) graphicsInstances_.noteReply(receivedMs, reply);
+  }
+  // #1705: an exit's start frame left the Program buffer (the output worker's ring).
+  for (const auto number : graphicsInstances_.exitFramesAwaitingDelivery()) {
+    double atMs = 0;
+    if (readStamp(deliveredRing_[static_cast<size_t>(number) % deliveredRing_.size()], number, 0, atMs))
+      graphicsInstances_.noteDelivered(number, atMs);
+  }
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {
     avSyncWhiteProducedFrames_.push_back(producedFrame.frameNumber);
@@ -9246,6 +9271,15 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   bool bufferedFrameAvailable = false;
   if (buffered) {
     bufferedFrameAvailable = modules_.compositor->takeDeliveredProgramFrame(frame, 20);
+    if (bufferedFrameAvailable && frame.frameNumber > 0) {  // #1705: when each frame left the buffer
+      // Lock-free and allocation-free: a fixed ring slot, seqlock-published.
+      auto& slot = deliveredRing_[static_cast<size_t>(frame.frameNumber) % deliveredRing_.size()];
+      slot.frame.store(0, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_release);
+      slot.atMs.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                      std::memory_order_relaxed);
+      slot.frame.store(frame.frameNumber, std::memory_order_release);
+    }
     const auto config = std::atomic_load_explicit(
         &programOutputConfiguration_, std::memory_order_acquire);
     if (config) {

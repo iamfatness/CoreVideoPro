@@ -711,19 +711,24 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   std::uint64_t resourceCancelled = 0, resourceOversized = 0; // resource pump, then joined final drain
   std::uint64_t resourceFormatted = 0, formatTotalUs = 0, formatMaxUs = 0, admissionTotalUs = 0, admissionMaxUs = 0;
 
-  auto enqueueResponse = [&](std::string message) {
+  uint64_t responsesQueued = 0;   // #1705: under outMx; a response's position in outHi
+  uint64_t responsesWritten = 0;  // the writer thread's count of outHi responses written
+  auto enqueueResponse = [&](std::string message) -> uint64_t {
     if (message.size() > BoundedResponseLane::kMaxMessageBytes) {
       const auto parsed = Json::parse(message);
       const auto id = parsed && parsed->get("id") ? *parsed->get("id") : Json("unknown");
       message = failure(id, "response-too-large",
           "Response exceeds 4 MiB. Accepted mutations remain applied; request status again.").stringify();
     }
+    uint64_t sequence = 0;
     {
       std::unique_lock<std::mutex> lock(outMx);
       outCv.wait(lock, [&] { return outHi.canPush(message.size()); });
       outHi.push(std::move(message)); // capacity reserved; never drop accepted ACKs
+      sequence = ++responsesQueued;
     }
     outCv.notify_all();
+    return sequence;
   };
   auto enqueueFrame = [&](std::string message) {
     std::string retired;
@@ -814,6 +819,10 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         output << message << '\n';
         output.flush();
         const auto flushedAt = std::chrono::steady_clock::now();
+        if (isResponse) {  // #1705: response `responsesWritten` (its queue position) reached the pipe
+          mediaCore_.noteResponseWritten(++responsesWritten,
+                                         std::chrono::duration<double, std::milli>(flushedAt.time_since_epoch()).count());
+        }
         const auto flushMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  flushedAt - wStart)
                                  .count();
@@ -1512,6 +1521,20 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   });
 
   ResponseAssemblyLane assembly(snapshotAssembler_, enqueueResponse);
+  {  // #1705: each reply's assembly, on the steady clock, for the latency trace
+    const auto steadyMs = [](std::chrono::steady_clock::time_point at) {
+      return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+    };
+    assembly.setObserver([this, steadyMs](const ResponseAssemblyLane::Job& job, auto started, auto projected,
+                                          auto serialized, auto enqueued, uint64_t responseSequence) {
+      if (job.requestReceivedMs <= 0) return;
+      graphics::GraphicsInstances::ReplyStamp reply;
+      reply.assembleStartMs = steadyMs(started); reply.projectedMs = steadyMs(projected);
+      reply.serializedMs = steadyMs(serialized); reply.enqueuedMs = steadyMs(enqueued);
+      reply.responseSequence = responseSequence;
+      mediaCore_.noteReplyAssembled(job.requestReceivedMs, reply);
+    });
+  }
   for (;;) {
     {
       std::unique_lock<std::mutex> lock(inMx);
@@ -1647,6 +1670,19 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
             engineGate.emplace("cmd.handle");
           }
           h0 = std::chrono::steady_clock::now();
+          {  // #1705: the request's own timing, for the latency trace of what it applies
+            const auto steadyMs = [](std::chrono::steady_clock::time_point at) {
+              return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+            };
+            const double utcNowMs = std::chrono::duration<double, std::milli>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            graphics::GraphicsInstances::RequestStamp stamp;
+            stamp.receivedMs = steadyMs(enqueuedAt);
+            stamp.receivedUtcMs = utcNowMs - (steadyMs(h0) - stamp.receivedMs);
+            stamp.dequeuedMs = steadyMs(dequeuedAt);
+            stamp.coreAcquiredMs = steadyMs(coreAcquired);
+            mediaCore_.noteRequestReceived(stamp);
+          }
           mediaCore_.setSnapshotDeferrer([&](std::unique_ptr<core::CoreStateCapture> value, core::SnapshotProjection kind) {
             capture = std::move(value); projection = kind; return Json(nullptr);
           });
@@ -1655,6 +1691,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           catch (...) { engineSpineDeferral_ = nullptr; mediaCore_.setSnapshotDeferrer({}); throw; }
           engineSpineDeferral_ = nullptr;
           mediaCore_.setSnapshotDeferrer({});
+          mediaCore_.noteRequestReceived({});  // #1705: a later Hide the core starts itself carries no request
           h1 = std::chrono::steady_clock::now();
         }
         // #1048 C1: coreMutex is released here; the spine's engine half runs now.
@@ -1704,7 +1741,9 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           const std::string field = projection == core::SnapshotProjection::Health ? "health" :
               projection == core::SnapshotProjection::Profile ? "profile" :
               reqType == "get-output-session" ? "session" : "snapshot";
-          assembly.submit({std::move(response), std::move(capture), projection, field});
+          ResponseAssemblyLane::Job job{std::move(response), std::move(capture), projection, field};
+          job.requestReceivedMs = std::chrono::duration<double, std::milli>(enqueuedAt.time_since_epoch()).count();
+          assembly.submit(std::move(job));
           continue;
         }
         const auto serializeStart = std::chrono::steady_clock::now();
@@ -1715,7 +1754,18 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           ::corevideo::core::nativeLogf("[response] '%s' serialize=%lldms bytes=%zu (outside core lock)\n",
                        reqType.c_str(), static_cast<long long>(serializeMs), responseStr.size());
         }
-        enqueueResponse(responseStr);
+        const auto serializedAt = std::chrono::steady_clock::now();
+        const auto responseSequence = enqueueResponse(responseStr);
+        {  // #1705: a reply serialized here (no deferred snapshot) is reported the same way
+          const auto steadyMs = [](std::chrono::steady_clock::time_point at) {
+            return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count(); };
+          graphics::GraphicsInstances::ReplyStamp reply;
+          reply.assembleStartMs = reply.projectedMs = steadyMs(serializeStart);
+          reply.serializedMs = steadyMs(serializedAt);
+          reply.enqueuedMs = steadyMs(std::chrono::steady_clock::now());
+          reply.responseSequence = responseSequence;
+          mediaCore_.noteReplyAssembled(steadyMs(enqueuedAt), reply);
+        }
       }
     }
 

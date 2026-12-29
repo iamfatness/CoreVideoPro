@@ -429,6 +429,17 @@ entrance. The outputs drill anchors the Hide key transition there and sizes it f
 `programExitMs`. Likewise the snapshot's `programBlackoutChangeFrame` is the first Program frame
 rendered after the last Fade to black change (`ProgramBlackout::noteRendered`; an idempotent
 repeat is no change); the drill anchors the FTB on and off edges there.
+`programExitTiming` (#1705, null until a Hide starts an exit) is that exit's latency trace on the core's
+steady clock, in ms: `requestReceivedMs` (the RPC line read into the command mailbox),
+`requestReceivedUtcMs` (the same instant in UTC, to line it up with the shell and the drill),
+`requestDequeuedMs` (the command loop took it), `coreAcquiredMs` (coreMutex acquired), `appliedMs` (the
+Hide started the exit), `firstDrawFrame` with `firstDrawTickStartMs` / `firstDrawPlanBuiltMs` /
+`firstDrawRenderedMs` (the render tick of the first Program frame drawn exiting: when it started, when
+its plan was built, when its render returned), `firstDrawDeliveredMs` (that frame left the Program
+buffer for the outputs), and the reply to the request: `replyAssembleStartMs`, `replyProjectedMs`,
+`replySerializedMs` (the snapshot projected and serialized off coreMutex), `replyEnqueuedMs` (queued for
+stdout) and `replyWrittenMs` (written to the pipe; the shell logs when it read it). A Hide the core starts itself (automation, a scene cut) carries no request
+stamp (0).
 
 Operation results include the correlated instance/current revision. Private edits
 retain their captured base revision; an external edit conflicts rather than being
