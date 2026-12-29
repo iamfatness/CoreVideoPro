@@ -150,8 +150,10 @@ Shift+F10 has two probe checks:
 - `shift-f10-opens-no-xaml-declared-menu` works on three owners: the scene rail button, a Scenes list row (focused through its
   `ListViewItem`) and an Audio channel button. For each one it first opens the menu normally, to prove it has items. Then it
   runs the root handler and asks the owner's XAML-declared `ContextFlyout` to open with `ShowAt`. That is what a keyboard
-  `ContextRequested` would do if the platform raised one anyway. Nothing may open. Once the press is over, the menu must open
-  normally again.
+  `ContextRequested` would do if the platform raised one anyway. Nothing may open. A `ShowAt` can be dropped while the control
+  menu is still closing. `Opening` then never runs, and the control open's items stay behind, which used to read as "opened"
+  (`open False, items 4` on CI). So the check re-sends only that `ShowAt`, each time inside a fresh press, until `Opening` has
+  run once, for at most 5 s. Then the menu must be closed and empty. Once the press is over, the menu must open normally again.
 
 The `PreviewKeyDown` wiring itself is exercised only by a real key press (owner acceptance). Also probed:
 `manage-row-has-the-row-menu`, `edit-graphic-row-focuses-the-card-not-a-reorder-or-remove-button`,
@@ -164,8 +166,9 @@ redirects the owner's preference files so a probe never modifies them: `COREVIDE
 `ShowAt` can be dropped: a previous popup is still closing, a list recycled the owner between lookups, or the owner is not
 loaded yet. CI hit this as "menu did not open after 'Cue'" (#1646) and as the scene reorder probe timeout (#1624).
 `ProbeMenus` takes a function that finds the owner, looks it up again on every attempt, re-shows the menu once a second for
-at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The one bare
-`ShowAt` left on purpose is the Shift+F10 check above, which proves a menu does not open.
+at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The only
+`ShowAt` outside `ProbeMenus` is the Shift+F10 check above, which proves a menu does not open. It re-sends a dropped
+`ShowAt` until `Opening` has run.
 
 **A scene's button on the Studio rail (#1704).** The rail (`SceneRailRepeater`) is a virtualizing `ItemsRepeater`. A row
 scrolled out of view is recycled, and its button stays in the visual tree with its last scene id until the repeater gives it
