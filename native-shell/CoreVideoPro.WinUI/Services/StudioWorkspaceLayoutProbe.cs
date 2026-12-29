@@ -1275,12 +1275,13 @@ internal static partial class StudioWorkspaceLayoutProbe
                         || !await studio.GraphicsLibrary.SaveRowTiesAsync("logo", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] }))
                         failures.Add($"{check}: could not seed the Logo row: {studio.GraphicsLibrary.Status}");
                     await Task.Delay(200);
-                    var sceneButton = Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout);
+                    // #1704: the rail virtualizes; open the menu on Interview's realized row only (ProbeRail).
+                    Microsoft.UI.Xaml.Controls.Button? InterviewRow() => ProbeRail.SceneButton(page, [.. studio.SceneItems.Select(item => item.Id)], "interview");
+                    var sceneButton = InterviewRow();
                     if (sceneButton is null) failures.Add($"{check}: the Interview scene button has no menu");
                     else
                     {
-                        var flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Interview scene menu", () => Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>()
-                            .FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout),
+                        var flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Interview scene menu", InterviewRow,
                             f => f.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene") is { IsLoaded: true });
                         var sub = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene");
                         if (sub is null) failures.Add($"{check}: the Interview scene menu has no 'Graphics tied to this scene' submenu (items: {string.Join(" | ", flyout.Items.Select(i => (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase)?.GetType().Name + ":" + (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItem)?.Text))})");

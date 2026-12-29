@@ -167,6 +167,16 @@ loaded yet. CI hit this as "menu did not open after 'Cue'" (#1646) and as the sc
 at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The one bare
 `ShowAt` left on purpose is the Shift+F10 check above, which proves a menu does not open.
 
+**A scene's button on the Studio rail (#1704).** The rail (`SceneRailRepeater`) is a virtualizing `ItemsRepeater`. A row
+scrolled out of view is recycled, and its button stays in the visual tree with its last scene id until the repeater gives it
+a new row. A plain tree search for `CommandParameter == sceneId` can return that pooled button, and its menu is then built
+for whichever scene the repeater gives it next. On a PC whose rail realized rows 0-5 only, the on-air scene (row 6) had no
+realized row. The scene naming probe read row 5's menu and reported the on-air scene's Remove… as enabled. The product's
+refusal was correct, and an operator cannot open a pooled row. Probes find rail buttons through `Services/ProbeRail.SceneButton`:
+it realizes the scene's row with `GetOrCreateElement`, scrolls it into view, and returns the button only while the repeater
+still maps that row to the scene's index. The scene naming probe also checks that the open menu still belongs to that row,
+and fails with the rail's `sceneId@index` map (`ProbeRail.Describe`, -1 for a pooled button).
+
 **Every other probe wait (#1661).** The probes' wait helpers (`Eventually`, `Settles` and the inline stopwatch loops in the
 operator-settings, Studio, Graphics, Account, Comms, Settings-nav, Sources, Scene Builder, scene naming, scene order and
 source-grade probes) all go through `Services/ProbeWaits`:
