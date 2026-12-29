@@ -188,11 +188,23 @@ internal static class SceneNamingIntegrationProbe
         window.Content = stage;
         await Eventually(() => stage.IsLoaded);
         var catalogId = studio.Scenes.First(scene => !scene.Id.StartsWith("custom-", StringComparison.Ordinal)).Id;
-        Button? sceneButton = null;
-        await Eventually(() => (sceneButton = Descendants(stage).OfType<Button>().FirstOrDefault(button =>
-            button.CommandParameter as string == catalogId && button.ContextFlyout is MenuFlyout)) is not null);
-        var (rename, _) = await ProbeMenus.ItemAsync("Studio scene button menu", () => Descendants(stage).OfType<Button>().FirstOrDefault(button =>
-            button.CommandParameter as string == catalogId && button.ContextFlyout is MenuFlyout), "Rename");
+        // #1704: the rail virtualizes; only a realized row is what an operator can click (ProbeRail).
+        Button? RailButton(string sceneId) => ProbeRail.SceneButton(stage, [.. studio.SceneItems.Select(item => item.Id)], sceneId);
+        // The menu counts only if, once open, that scene's realized row still owns it: a row recycled mid-open built another scene's menu.
+        async Task<MenuFlyoutItem> SceneMenuItem(string sceneId, string textStart)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                var (item, menu) = await ProbeMenus.ItemAsync("Studio scene menu on " + sceneId, () => RailButton(sceneId), textStart);
+                if (ReferenceEquals(RailButton(sceneId)?.ContextFlyout, menu)) return item;
+                menu.Hide();
+                if (attempt == 3)
+                    throw new InvalidOperationException($"Studio scene menu on {sceneId}: its rail row was recycled while the menu opened, {attempt} times; rail [{ProbeRail.Describe(stage)}]");
+                await Task.Delay(150);
+            }
+        }
+        await Eventually(() => RailButton(catalogId) is not null);
+        var rename = await SceneMenuItem(catalogId, "Rename");
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(rename).GetPattern(PatternInterface.Invoke)).Invoke();
         dialog = await OpenDialog(stage.XamlRoot);
         Descendants(dialog).OfType<TextBox>().Single(text => text.Name == "SceneNameField").Text = "Welcome desk";
@@ -214,10 +226,7 @@ internal static class SceneNamingIntegrationProbe
         checks.Add("compiled Studio row rename preserves cue/on-air identity; starter and custom names survive a later save and a fresh application model");
 
         // P6 Task 11: the Scene menu on the compiled Studio rail.
-        // The rail recycles its buttons: the shared helper looks the button up by scene id on every attempt and re-shows a dropped menu.
-        async Task<MenuFlyoutItem> SceneMenuItem(string sceneId, string textStart) =>
-            (await ProbeMenus.ItemAsync("Studio scene menu on " + sceneId, () => Descendants(stage).OfType<Button>()
-                .FirstOrDefault(b => b.CommandParameter as string == sceneId && b.ContextFlyout is MenuFlyout), textStart)).Item;
+        // SceneMenuItem (above) opens a scene's menu on its realized rail row only (ProbeRail, #1704) and re-shows a dropped menu.
         static void Click(MenuFlyoutItem item) => ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)).Invoke();
         var programBefore = studio.ActiveSceneId;
         var cueTarget = studio.Scenes.First(scene => scene.Id != studio.PreviewSceneId && scene.Id != programBefore).Id;
@@ -231,7 +240,7 @@ internal static class SceneNamingIntegrationProbe
 
         var removeItem = await SceneMenuItem(programBefore, "Remove");
         Require(!removeItem.IsEnabled && removeItem.Text.Contains("The on-air scene cannot be removed", StringComparison.Ordinal),
-            "On-air scene Remove… was enabled or lacked the policy reason: " + removeItem.Text);
+            "On-air scene Remove… was enabled or lacked the policy reason: " + removeItem.Text + $" (Program {studio.ActiveSceneId}; rail [{ProbeRail.Describe(stage)}])");
         Require(studio.Scenes.Any(scene => scene.Id == programBefore), "On-air scene vanished");
         checks.Add("on-air-scene-remove-is-disabled-with-reason");
 

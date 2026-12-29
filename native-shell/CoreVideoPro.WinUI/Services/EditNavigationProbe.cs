@@ -203,7 +203,7 @@ internal static class EditNavigationProbe
         var railControl = Descendants(stage).OfType<GraphicsRailControl>().FirstOrDefault();
         var railScroll = railControl is null ? null : Descendants(railControl).OfType<ScrollViewer>().FirstOrDefault(v => v.Tag as string == "rail-scroll");
         var host = Descendants(stage).OfType<ShowMultiviewHost>().FirstOrDefault();
-        var sceneButton = FindSceneButton(stage, studio.ActiveSceneId);
+        var sceneButton = FindSceneButton(stage, studio, studio.ActiveSceneId);
         Require(sceneButton is not null, "back-returns-focus-to-the-origin: no active scene button in the Studio rail");
         var beforeActive = studio.ActiveSceneId; var beforePreview = studio.PreviewSceneId;
         var beforePanel = studio.ShowGraphicsPanel; var beforeWidth = studio.GraphicsRailWidth;
@@ -418,7 +418,7 @@ internal static class EditNavigationProbe
             new() { SourceId = "", Slot = 1, Role = "pvw", Label = "Preview", X = .7, Y = 0, W = .3, H = 1 },
         ];
         await Task.Delay(400);
-        FrameworkElement? SceneOwner() => FindSceneButton(stage, studio.ActiveSceneId);
+        FrameworkElement? SceneOwner() => FindSceneButton(stage, studio, studio.ActiveSceneId);
         FrameworkElement? TileOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "source" && b.ActualWidth > 0);
         FrameworkElement? MonitorOwner() => Descendants(Descendants(stage).OfType<ShowMultiviewHost>().First()).OfType<Button>().FirstOrDefault(b => b.Tag is MultiviewTile t && t.Role == "pgm" && b.ActualWidth > 0);
         // W4: the rail's row is its SHOW picture tile (the row menu rides on it).
@@ -441,8 +441,16 @@ internal static class EditNavigationProbe
             var first = find();
             Require(first?.ContextFlyout is MenuFlyout, name + ": owner has no MenuFlyout ContextFlyout");
             first!.Focus(FocusState.Keyboard); await Task.Delay(120);
-            return await ProbeMenus.OpenContextMenuAsync(name + " (after '" + sweepLast + "', tab " + studio.ActiveTab + ")", find,
-                beforeShow: owner => owner.Focus(FocusState.Keyboard));
+            // #1704: the menu counts only if its owner, looked up again once it is open, still owns it (a recycled owner built another row's menu).
+            for (var attempt = 1; ; attempt++)
+            {
+                var menu = await ProbeMenus.OpenContextMenuAsync(name + " (after '" + sweepLast + "', tab " + studio.ActiveTab + ")", find,
+                    beforeShow: owner => owner.Focus(FocusState.Keyboard));
+                if (ReferenceEquals(find()?.ContextFlyout, menu)) return menu;
+                menu.Hide();
+                Require(attempt < 3, $"{name}: its owner was recycled while the menu opened, {attempt} times; rail [{ProbeRail.Describe(stage)}]");
+                await Task.Delay(150);
+            }
         }
         async Task CloseMenu(MenuFlyout flyout)
         {
@@ -603,8 +611,9 @@ internal static class EditNavigationProbe
         window.Content = new Grid();
     }
 
-    private static Button? FindSceneButton(DependencyObject root, string sceneId) =>
-        Descendants(root).OfType<Button>().FirstOrDefault(b => b.Command is not null && b.IsLoaded && b.CommandParameter is string id && id == sceneId && b.Content is Grid);
+    // #1704: the rail virtualizes; a plain tree search can return a recycled button still holding the scene's id (ProbeRail).
+    private static Button? FindSceneButton(FrameworkElement root, StudioViewModel studio, string sceneId) =>
+        ProbeRail.SceneButton(root, [.. studio.SceneItems.Select(item => item.Id)], sceneId) is { Command: not null, IsLoaded: true, Content: Grid } button ? button : null;
 
     private static bool InViewport(FrameworkElement row)
     {
