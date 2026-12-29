@@ -1,5 +1,6 @@
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
 #include "compositor/ComPtrLite.h"
+#include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
 #include "modules/Interfaces.h"
 #include "modules/MediaFoundationGpuVideoEncoder.h"
@@ -757,12 +758,19 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   const auto plan = twoToneProgram(1280, 720);
   const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
   const std::vector<float> programAudio(800u * 2u, 0.0f);  // one 60 fps tick of 48 kHz stereo
-  // Stops at different points of a 2 s GOP (60 fps): early, mid-GOP, late.
-  const int stopsAfterFrames[] = {75, 140, 205};
+  // Stops at different points of a 2 s GOP (60 fps): early, mid-GOP, late; with
+  // the shared Program AAC (one transport stream on FFmpeg's stdin, the show's
+  // default) and with PCM on its own input (the second FFmpeg input).
+  struct StopCase {
+    bool sharedAac;
+    int frames;
+  };
+  const StopCase cases[] = {{true, 75}, {true, 140}, {true, 205}, {false, 75}, {false, 140}, {false, 205}};
   int run = 0;
   bool keepWork = false;
   std::string countMismatches;
-  for (const int frames : stopsAfterFrames) {
+  for (const auto& stopCase : cases) {
+    const int frames = stopCase.frames;
     ++run;
     const int port = 39170 + run;
     const fs::path received = work / ("received-" + std::to_string(run) + ".ts");
@@ -789,6 +797,17 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     settings.width = 1280;
     settings.height = 720;
     settings.fps = 60;
+    corevideo::modules::ProgramAacEncoder aac;
+    if (stopCase.sharedAac) {
+      if (!aac.start()) {
+        std::fprintf(stderr, "MISSING_EVIDENCE: no AAC encoder; the shared-AAC stop runs did not run\n");
+        ::TerminateProcess(sink.process, 1);
+        ::CloseHandle(sink.process);
+        continue;
+      }
+      sender->setSharedAacEnabled(true);
+    }
+    int64_t firstFrameNumber = -1;
     double elapsedMs = 0;
     auto next = std::chrono::steady_clock::now();
     corevideo::modules::OutputSenderSession session;
@@ -801,10 +820,22 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
       frame.programFullBgra.width = 1280;
       frame.programFullBgra.height = 720;
       frame.programFullBgra.bgra = programPixels;
-      // Program audio, as the show sends it: the stream muxes it with the video
-      // in one transport stream (unified-ts), so FFmpeg's stdin EOF ends both.
+      if (firstFrameNumber < 0) firstFrameNumber = frame.frameNumber;
       session = sender->sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
-      sender->submitAudio(programAudio, 2, 48000);
+      if (stopCase.sharedAac) {
+        // As MediaCore does: Program AAC anchored to the Program frame clock.
+        std::vector<corevideo::modules::ProgramAacPacket> packets;
+        if (aac.encode(programAudio, 2, 48000, packets)) {
+          for (auto& packet : packets) {
+            packet.anchorFrameNumber = firstFrameNumber;
+            packet.anchorSampleIndex = 0;
+            packet.anchorOffset100ns = 0;
+            sender->submitEncodedAudio(packet);
+          }
+        }
+      } else {
+        sender->submitAudio(programAudio, 2, 48000);
+      }
       if (!session.senders.empty()) {
         lastStatus = session.senders.front().status;
         lastResult = session.senders.front().lastResultCode;
@@ -822,6 +853,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     EXPECT_FALSE(stop->drainTimedOut) << "run " << run;
     EXPECT_FALSE(stop->ffmpegTerminated) << "run " << run << ": FFmpeg was ended before it flushed";
     EXPECT_EQ(stop->queuedChunksDiscarded, 0) << "run " << run;
+    EXPECT_GT(stop->holdMs, 0) << "run " << run << ": the SRT stop did not hold the connection for the receiver";
+    if (stopCase.sharedAac) aac.stop();
     sender.reset();
     const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
     if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
@@ -856,9 +889,9 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     ::WaitForSingleObject(count.process, 60000);
     ::CloseHandle(count.process);
     const long long receivedPackets = std::atoll(readText(countLog).c_str());
-    std::fprintf(stderr, "[stream-stop] run %d: stopped after %d frames, sender wrote %lld, receiver holds %lld, "
-                 "stop %lld ms\n", run, frames, static_cast<long long>(stop->videoUnitsWritten), receivedPackets,
-                 static_cast<long long>(stop->stopMs));
+    std::fprintf(stderr, "[stream-stop] run %d (%s): stopped after %d frames, sender wrote %lld, receiver holds %lld, "
+                 "stop %lld ms\n", run, stopCase.sharedAac ? "shared AAC" : "PCM", frames,
+                 static_cast<long long>(stop->videoUnitsWritten), receivedPackets, static_cast<long long>(stop->stopMs));
     if (receivedPackets != stop->videoUnitsWritten) {
       // Where the difference is: the received packets' timestamps (first, last),
       // and the files kept for a look.

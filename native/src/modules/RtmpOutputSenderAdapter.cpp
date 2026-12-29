@@ -2893,6 +2893,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     ::corevideo::core::nativeLogf("[gpu-encode] destination=%s aud-at-end requested=%d applied=%d codec=%s envelope=%d\n",
         protocol_.destination.c_str(), audAtEndRequested ? 1 : 0, audAtEnd ? 1 : 0, gpuEncodeSentCodec_.c_str(),
         envelope ? 1 : 0);
+    int64_t lastVideoPts100ns = -1;
+    int64_t lastAudioPts100ns = -1;
+    bool drainedToEnd = false;
     while (!bitstreamWriterStop_.load() && !bitstreamFailure_.failed()) {
       QueuedBitstream packet;
       TransportAudio audio;
@@ -2909,8 +2912,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         // #1707: a graceful stop drains: every queued unit is written WHOLE, then
         // the writer leaves on its own, so FFmpeg's stdin never ends mid-frame.
         if (bitstreamWriterDrain_.load() && bitstreamQueue_.empty() &&
-            (!unified || !transport.started() || transportAudioQueue_.empty()))
+            (!unified || !transport.started() || transportAudioQueue_.empty())) {
+          drainedToEnd = true;
           break;
+        }
         if (unified && !transport.started()) {
           // Startup fence: the first decodable picture opens the stream and
           // audio stamped before it is dropped. Wait briefly for audio at or
@@ -2958,6 +2963,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
           adtsBytes = audio.adts.size();
         }
         writeTransportAudioToFfmpeg(wire.data(), wire.size(), adtsBytes);
+        if (adtsBytes) lastAudioPts100ns = audio.pts100ns;
         streamClockFirstVideoPts_.store(packet.metadata.pts100ns, std::memory_order_relaxed);
         if (adtsBytes) streamClockFirstAudioPts_.store(audio.pts100ns, std::memory_order_relaxed);
         ::corevideo::core::nativeLogf(
@@ -2972,6 +2978,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
           if (streamClockFirstAudioPts_.load(std::memory_order_relaxed) < 0)
             streamClockFirstAudioPts_.store(audio.pts100ns, std::memory_order_relaxed);
           writeTransportAudioToFfmpeg(audioWire.data(), audioWire.size(), audio.adts.size());
+          lastAudioPts100ns = audio.pts100ns;
         } else {
           transportAudioRefused_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -2992,9 +2999,30 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
           break;
         }
         writeBitstreamToFfmpeg(wire.data(), wire.size(), &packet.metadata, packet.enqueuedAt);
+        lastVideoPts100ns = (std::max)(lastVideoPts100ns, packet.metadata.pts100ns);
       } else {
         writeBitstreamToFfmpeg(packet.bytes.data(), packet.bytes.size(), &packet.metadata, packet.enqueuedAt);
       }
+    }
+    // #1707: an SRT stop ends the one transport stream with silent audio that runs
+    // past the last picture by the stop's hold. FFmpeg's muxer releases the last
+    // pictures only once audio passes them, and the silence carries them out of
+    // its packet buffer while the connection is still up; only silence is left
+    // for the close to cut.
+    const int64_t tailHoldMs = tailSilenceHoldMs_.load(std::memory_order_acquire);
+    if (drainedToEnd && unified && transport.started() && tailHoldMs > 0 && !tailSilenceAdts_.empty() &&
+        lastVideoPts100ns >= 0) {
+      constexpr int64_t kAacFrame100ns = 1024LL * 10'000'000LL / 48000;
+      int64_t pts = lastAudioPts100ns >= 0 ? lastAudioPts100ns : lastVideoPts100ns;
+      const int64_t end = lastVideoPts100ns + tailHoldMs * 10'000;
+      int written = 0;
+      while (pts < end && written < 256 && ffmpegRunning_ && ffmpegStdinOpen() && !bitstreamWriterStop_.load()) {
+        pts += kAacFrame100ns;
+        if (!transport.packetizeAudio(tailSilenceAdts_.data(), tailSilenceAdts_.size(), pts, audioWire)) break;
+        writeTransportAudioToFfmpeg(audioWire.data(), audioWire.size(), tailSilenceAdts_.size());
+        ++written;
+      }
+      tailSilenceFramesWritten_.store(written, std::memory_order_relaxed);
     }
     bitstreamWriterExited_.store(true);
   }
@@ -3582,6 +3610,95 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 #endif
 
+  // #1707: how an SRT stop keeps audio flowing over its hold, by FFmpeg's inputs.
+  enum class StopTail {
+    None,
+    TransportSilence,  // one TS on stdin: the writer appends silent AAC past the last picture
+    PcmSilence,        // separate PCM input: video EOF first, then silent PCM over the hold
+    AdtsSilence,       // separate shared-AAC input: video EOF first, then silent AAC over the hold
+    SourceSilence,     // anullsrc: video EOF first; FFmpeg's own silence runs over the hold
+  };
+  StopTail stopTailMode() const {
+    if (unifiedTsInput_) return StopTail::TransportSilence;
+    if (!realAudioEnabledForProcess()) return StopTail::SourceSilence;
+    return (activeUseGpuDirect_ && useSharedAac_) ? StopTail::AdtsSilence : StopTail::PcmSilence;
+  }
+
+  // One silent AAC-LC frame (48 kHz stereo, the shared AAC format), encoded once.
+  std::vector<uint8_t> silentAdtsFrame() {
+    if (!silentAdtsCache_.empty()) return silentAdtsCache_;
+    ProgramAacEncoder encoder;
+    if (!encoder.start()) return {};
+    std::vector<ProgramAacPacket> packets;
+    const std::vector<float> zeros(1024u * 2u * 8u, 0.0f);
+    if (encoder.encode(zeros, 2, 48000, packets) && !packets.empty()) silentAdtsCache_ = packets.back().adts;
+    encoder.stop();
+    if (silentAdtsCache_.empty())
+      ::corevideo::core::nativeLogf("[stream-stop] destination=%s could not encode the silent tail; the stop ends without it\n",
+                                   protocol_.destination.c_str());
+    return silentAdtsCache_;
+  }
+
+  // The video input has ended; audio keeps the connection carrying data for
+  // `holdMs`, paced in real time, then its queue is given 200 ms to empty.
+  void holdAudioAfterVideoEof(StopTail mode, int64_t holdMs) {
+    const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(holdMs);
+    if (mode == StopTail::SourceSilence) {
+      std::this_thread::sleep_until(holdEnd);
+      return;
+    }
+    std::vector<uint8_t> unit;
+    std::chrono::microseconds period{0};
+    if (mode == StopTail::AdtsSilence) {
+      unit = silentAdtsFrame();
+      period = std::chrono::microseconds(1024LL * 1'000'000 / 48000);
+    } else {
+      const int channels = (std::max)(1, activeAudioChannels_);
+      const int rate = (std::max)(8000, activeAudioSampleRate_);
+      unit.assign(static_cast<size_t>(rate / 50) * static_cast<size_t>(channels) * sizeof(float), 0);
+      period = std::chrono::milliseconds(20);
+    }
+    if (unit.empty()) {
+      std::this_thread::sleep_until(holdEnd);
+      return;
+    }
+    auto next = std::chrono::steady_clock::now();
+    while (next < holdEnd) {
+#if defined(_WIN32)
+      if (!audioPipeServer_) break;
+      {
+        std::lock_guard<std::mutex> lock(audioQueueMutex_);
+        audioQueuedBytes_ += unit.size();
+        audioQueue_.push_back(unit);
+      }
+      audioQueueCv_.notify_one();
+#else
+      if (ffmpegAudioFd_ < 0) break;
+      const uint8_t* cursor = unit.data();
+      size_t remaining = unit.size();
+      while (remaining) {
+        const ssize_t written = ::write(ffmpegAudioFd_, cursor, remaining);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        cursor += written;
+        remaining -= static_cast<size_t>(written);
+      }
+#endif
+      next += period;
+      std::this_thread::sleep_until(next);
+    }
+#if defined(_WIN32)
+    const auto queueDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (std::chrono::steady_clock::now() < queueDeadline) {
+      {
+        std::lock_guard<std::mutex> lock(audioQueueMutex_);
+        if (audioQueue_.empty()) break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+#endif
+  }
+
   // #1707: a stop flushes before it closes. Drain 400 ms; then FFmpeg flushes
   // its muxer and closes the transport until the flush deadline, then it is
   // ended. SRT's close waits out its linger whole (libsrt live mode: measured
@@ -3600,25 +3717,33 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const auto stopStarted = std::chrono::steady_clock::now();
     const bool wasRunning = ffmpegRunning_;
     const bool gpuRun = activeUseGpuDirect_;
+    // #1707: an SRT stop holds the connection up for the receiver's latency +
+    // 150 ms after the last picture, with audio still flowing (see stopTailMode).
+    const bool srtTail = wasRunning && protocol_.isSrt && srtStopHoldMs_ > 0;
+    const StopTail tailMode = srtTail ? stopTailMode() : StopTail::None;
+    if (tailMode == StopTail::TransportSilence) {
+      tailSilenceAdts_ = silentAdtsFrame();
+      tailSilenceFramesWritten_.store(0, std::memory_order_relaxed);
+      tailSilenceHoldMs_.store(tailSilenceAdts_.empty() ? 0 : srtStopHoldMs_, std::memory_order_release);
+    }
     // Stop the GPU encoder FIRST: its sink writes FFmpeg's stdin on the encoder
     // thread, so joining it here guarantees no write-after-close on the pipe.
     // #1707: then let the writer drain what is queued, each unit whole, so the
     // last frame FFmpeg receives is a complete one (it was cancelled mid-write).
     const auto writer = stopGpuEncoder(wasRunning ? kStopDrainBudget : std::chrono::milliseconds(0));
+    tailSilenceHoldMs_.store(0, std::memory_order_relaxed);
     const int64_t unitsWritten = gpuRun ? muxVideoPackets_.load(std::memory_order_relaxed) : sender_.framesSent;
-    // #1707: SRT: everything is written; keep the connection up for the receiver's
-    // latency + 150 ms before FFmpeg sees EOF, so the receiver plays the last
-    // frames out before the caller closes (a close inside the latency window drops
-    // them: measured 1-4 of 195 lost without this). Not on a wedged pipe.
-    int64_t holdMs = 0;
-    bool holdAfterVideoEof = false;
-    if (wasRunning && protocol_.isSrt && !writer.drainTimedOut) {
-      holdMs = srtStopHoldMs_;
-      if (const char* overrideMs = std::getenv("COREVIDEO_SRT_STOP_HOLD_MS")) holdMs = std::atoll(overrideMs);
-      const char* order = std::getenv("COREVIDEO_SRT_STOP_ORDER_EXPERIMENT");
-      holdAfterVideoEof = order && std::string(order) == "video-first";
-      if (holdMs > 0 && !holdAfterVideoEof) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
-    }
+    // #1707: the SRT tail. The receiver plays out of a latency buffer and a close
+    // inside it drops what is still there, and FFmpeg's muxer keeps the last
+    // pictures until audio passes them; both only flushed at EOF, right before the
+    // close (measured: 1-6 of 195-325 frames lost per stop). So the connection
+    // stays up for the hold with audio still flowing: on the one transport stream
+    // the writer has already written silence past the last picture; on a separate
+    // audio input the video input ends first and silence is fed over the hold.
+    // Not on a wedged pipe.
+    const int64_t holdMs = (srtTail && !writer.drainTimedOut) ? srtStopHoldMs_ : 0;
+    if (holdMs > 0 && tailMode == StopTail::TransportSilence)
+      std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
     bool ffmpegTerminated = false;
     const auto encoderStopped = std::chrono::steady_clock::now();
     const auto flushDeadline = writer.drainTimedOut ? encoderStopped + kWedgedStopGrace
@@ -3637,31 +3762,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       CloseHandle(ffmpegStdin_);
       ffmpegStdin_ = nullptr;
     }
-    if (holdAfterVideoEof && holdMs > 0) {
-      // Measurement: video EOF first, the audio input stays open (silence) for the hold.
-      const int channels = (std::max)(1, activeAudioChannels_);
-      const int rate = (std::max)(8000, activeAudioSampleRate_);
-      const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(holdMs);
-      const bool pcm = audioPipeServer_ && activeAudioPresent_ && !(useGpuDirect_ && useSharedAac_);
-      while (std::chrono::steady_clock::now() < holdEnd) {
-        if (pcm) {
-          std::vector<uint8_t> silence(static_cast<size_t>(rate / 50) * channels * sizeof(float), 0);
-          std::lock_guard<std::mutex> lock(audioQueueMutex_);
-          audioQueuedBytes_ += silence.size();
-          audioQueue_.push_back(std::move(silence));
-        }
-        audioQueueCv_.notify_one();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      }
-      const auto queueDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-      while (std::chrono::steady_clock::now() < queueDeadline) {
-        {
-          std::lock_guard<std::mutex> lock(audioQueueMutex_);
-          if (audioQueue_.empty()) break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-      }
-    }
+    if (holdMs > 0 && tailMode != StopTail::TransportSilence) holdAudioAfterVideoEof(tailMode, holdMs);
     closeAudioPipe();
     HANDLE process = nullptr;
     {
@@ -3690,6 +3791,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ::close(ffmpegStdinFd_);
       ffmpegStdinFd_ = -1;
     }
+    if (holdMs > 0 && tailMode != StopTail::TransportSilence) holdAudioAfterVideoEof(tailMode, holdMs);
     if (ffmpegAudioFd_ >= 0) {
       ::close(ffmpegAudioFd_);
       ffmpegAudioFd_ = -1;
@@ -3752,6 +3854,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stop.ffmpegTerminated = ffmpegTerminated;
       stop.stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - stopStarted).count();
+      stop.holdMs = holdMs;
       sender_.lastStop = stop;
       // One line per stop; a stop that could not flush is loud.
       ::corevideo::core::nativeLogf(
@@ -4093,7 +4196,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   BitstreamFailureState bitstreamFailure_;
   std::atomic<bool> bitstreamWriterExited_{true};
   std::atomic<bool> bitstreamWriterDrain_{false};
-  int64_t srtStopHoldMs_ = 270;  // #1707: receiver latency + 150 ms, set from the SRT settings  // #1707: graceful stop: finish the queue, then leave
+  int64_t srtStopHoldMs_ = 270;  // #1707: receiver latency + 150 ms, set from the SRT settings
+  // #1707: the SRT stop's tail. Set by the stop thread before it asks the writer to
+  // drain (the drain flag's store publishes them); read by the writer after it.
+  std::vector<uint8_t> tailSilenceAdts_;
+  std::atomic<int64_t> tailSilenceHoldMs_{0};
+  std::atomic<int> tailSilenceFramesWritten_{0};
+  std::vector<uint8_t> silentAdtsCache_;  // one encoded silent AAC frame, 48 kHz stereo  // #1707: graceful stop: finish the queue, then leave
   // Read by the submit path with NO lock (see bitstreamBufferedMs). Written only
   // under bitstreamQueueMutex_, where the queue is already being mutated.
   std::atomic<std::int64_t> bitstreamHeadEnqueuedNs_{0};  // 0 = empty

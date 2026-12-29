@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -223,10 +222,6 @@ inline void appendFfmpegMuxerOutput(std::ostringstream& args, const RtmpFfmpegAr
   if (!config.tlsCaFile.empty() && config.endpoint.rfind("rtmps://", 0) == 0) {
     // Protocol options: the rtmp protocol hands them to its tls:// transport.
     args << " -tls_verify 1 -ca_file " << quoteRtmpArgument(config.tlsCaFile);
-  }
-  if (config.endpoint.rfind("srt://", 0) == 0) {
-    if (const char* flush = std::getenv("COREVIDEO_SRT_FLUSH_PACKETS_EXPERIMENT"); flush && std::string(flush) == "1")
-      args << " -flush_packets 1";
   }
   args << " -f " << (config.container.empty() ? std::string("flv") : config.container) << " "
        << quoteRtmpArgument(config.endpoint);

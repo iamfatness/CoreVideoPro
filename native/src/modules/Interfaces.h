@@ -1242,6 +1242,7 @@ struct OutputSender {
     int64_t queuedChunksDiscarded = 0;  // encoded units still queued when the drain gave up
     bool drainTimedOut = false;         // the writer did not finish its queue within the bound
     bool ffmpegTerminated = false;      // FFmpeg had not exited (flushed) within the bound and was ended
+    int64_t holdMs = 0;                 // SRT: how long the connection stayed up after the last picture
     int64_t stopMs = 0;
   };
   std::optional<LastStop> lastStop;

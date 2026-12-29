@@ -3288,6 +3288,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"queuedChunksDiscarded", static_cast<double>(stop.queuedChunksDiscarded)},
           {"drainTimedOut", stop.drainTimedOut},
           {"ffmpegTerminated", stop.ffmpegTerminated},
+          {"holdMs", static_cast<double>(stop.holdMs)},
           {"stopMs", static_cast<double>(stop.stopMs)},
       });
     }
