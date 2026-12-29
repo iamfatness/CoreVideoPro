@@ -971,6 +971,22 @@ class NdiSenderJudge(unittest.TestCase):
         v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
         self.assertEqual((v['missing'], v['uncountedHeld'], v['passed'], v['leadQuiescent'], v['tailQuiescent']), (0, 0, True, 2, 2))
 
+    def test_a_snapshot_that_read_the_sender_a_frame_ahead_is_not_quiescent(self):
+        # #1703 drill: the first tail snapshot read the sender one frame after programFrame
+        # (lastFrameNumber 16636, programFrame 16635): its gap read 138 against a true 139. As a
+        # floor that was "-1 missing"; it is not quiescent, so the floor is the true 139.
+        lead = self.window(0, 5100, 139, [0, 1, 0, 0, 1, 0, 0, 1, 0, 0])
+        rows = self.window(10, 9000, 139, [0, 1, 0, 1, 0, 0, 1, 0, 0, 1])
+        tail = self.window(1001, 16636, 139, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        ahead = tail[0]
+        ahead['senders'][0]['framesSent'] += 1                      # counted the frame programFrame had not reached
+        ahead['senders'][0]['lastFrameNumber'] = ahead['snapshot']['programFrame']['frameNumber'] + 1
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['passed'], v['tailQuiescent']), (0, True, 9), v)
+        # With only the ahead snapshot in the tail there is no quiescent one: NOT JUDGED, never "-1 missing".
+        v = judge.ndi_sender_verdict(lead + rows + [ahead], 10, 1000)
+        self.assertIn('no quiescent ndi snapshot', v['error'])
+
     def test_a_lead_in_that_never_touches_its_floor_cannot_hide_a_loss(self):
         # Re-review (b): the lead-in sits at 1 in flight on all 10 samples (true floor 0) and one frame
         # is lost: the old floors read 1 -> 1, missing 0, PASS. No quiescent lead-in sample: NOT JUDGED.

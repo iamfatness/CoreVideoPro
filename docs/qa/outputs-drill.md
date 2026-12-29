@@ -437,7 +437,9 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
   is the end of the exit. It also records the last snapshot with the title on air and not yet `exiting`
   (`lastOnAirFrame`, #1689): the exit starts after that frame. Before sending the Hide it records the title's
-  published exit (`exitMs`, from `programExitMs`).
+  published exit (`exitMs`, from `programExitMs`), and while the exit runs the Program frame the core first drew it on
+  (`exitStartFrame`, from `programExitStartFrame`): the Hide edge sits exactly on that frame, so the request's own
+  round trip (about 0.4 s in the #1703 drill) is not part of the window and no slack is added for it.
 
 Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
 use elapsed time, so this never causes a false failure.
@@ -596,9 +598,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   falls, so the sender passes only when neither floor moved (`missing` and `uncountedHeld` 0). The row also reports
   `inFlightMax`, the most deliveries in flight at a snapshot inside the interval. A loss within the lead-in or the tail
   reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED. A floor is taken
-  only from quiescent snapshots, where the sender had already sent the delivered Program frame
-  (`senders[].lastFrameNumber` >= `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
-  was in flight, so that gap is the true floor. A window that never reached quiescence would read its floor too high and
+  only from quiescent snapshots, where the sender had sent exactly the delivered Program frame
+  (`senders[].lastFrameNumber` == `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
+  was in flight, so that gap is the true floor. A sender read a frame after `programFrame` (its `lastFrameNumber`
+  ahead) has counted that frame too and its gap reads one low, so it is not quiescent (#1703 drill: 138 against 139). A window that never reached quiescence would read its floor too high and
   could hide a loss, so an edge window without a quiescent snapshot is NOT JUDGED.
 - The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
   3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.

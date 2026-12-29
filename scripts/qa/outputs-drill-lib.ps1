@@ -1734,6 +1734,16 @@ function New-DrillFtbIntervals {
     $hideFrom = [long]$hide.frameBefore
     if ((& $has $hide 'lastOnAirFrame') -and [long]$hide.lastOnAirFrame -gt $hideFrom) { $hideFrom = [long]$hide.lastOnAirFrame }
     $hideEdge = & $sec ($hideFrom + 0.5)
+    # #1703 review: the core says which Program frame the exit was first drawn on
+    # (programExitStartFrame), so the Hide edge sits exactly there: the request's own
+    # round trip is not part of the window, and no slack is added for it.
+    if (& $has $hide 'exitStartFrame') {
+      if ([long]$hide.exitStartFrame -le [long]$hide.frameBefore) {
+        $problems.Add("Hide: exit start frame $($hide.exitStartFrame) is not after frame $($hide.frameBefore) read before the Hide; the frame numbers disagree")
+      } else {
+        $hideEdge = & $sec ([long]$hide.exitStartFrame - 0.5)
+      }
+    }
     # Option 1 (#1689 follow-up): the Hide transition is the title's own published exit
     # (programExitMs) plus the snapshot margin, so a layered exit (about 0.75 s) is judged
     # as long as the core says it is; with none published it stays the fixed cap.

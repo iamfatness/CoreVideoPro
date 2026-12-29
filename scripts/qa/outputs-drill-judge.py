@@ -350,10 +350,12 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
 
     Re-review of #1693: a window whose smallest gap still had a frame in flight would
     read its floor too high (a lead-in sitting at 1 over a true 0 hides one loss). So a
-    floor is taken only from QUIESCENT snapshots, where the sender had sent the
-    delivered Program frame (lastFrameNumber >= programFrame.frameNumber, both in the
-    same snapshot): nothing was in flight, so that gap is the true floor. A window
-    without one is NOT JUDGED."""
+    floor is taken only from QUIESCENT snapshots, where the sender had sent exactly
+    the delivered Program frame (lastFrameNumber == programFrame.frameNumber, both in
+    the same snapshot): nothing was in flight, so that gap is the true floor. A window
+    without one is NOT JUDGED. #1703 drill: a snapshot that read the sender a frame
+    after programFrame (lastFrameNumber 16636 > 16635) had counted that frame too, so
+    its gap read 138 against a true 139 and "-1 missing": ahead is not quiescent."""
     def sender(row):
         return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
 
@@ -385,7 +387,7 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
         return out
     def quiescent(r):
         sent_to, delivered = sender(r).get('lastFrameNumber'), ((r.get('snapshot') or {}).get('programFrame') or {}).get('frameNumber')
-        return isinstance(sent_to, (int, float)) and isinstance(delivered, (int, float)) and sent_to >= delivered
+        return isinstance(sent_to, (int, float)) and isinstance(delivered, (int, float)) and sent_to == delivered
 
     quiet_lead, quiet_tail = [r for r in lead if quiescent(r)], [r for r in tail if quiescent(r)]
     if not quiet_lead or not quiet_tail:

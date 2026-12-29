@@ -421,8 +421,12 @@ for that revision on the latest observed Program frame, not receiver delivery.
 `programExitMs` is the exit the Program revision plays, in wall-clock ms at its speed
 (`GraphicsInstances::exitDurationMs`): for layered motion the end of its staggered layer
 exits (`motionTotal` of the motion summary, the clock the exit actually runs on), otherwise
-the exit transition's duration, 0 for `none` or with no Program revision. The outputs drill
-sizes the Hide key transition from it.
+the exit transition's duration, 0 for `none` or with no Program revision.
+`programExitStartFrame` is the Program frame its current exit started on: the first frame the
+compositor drew it in its exit motion after a Hide or a suspension (the plan layer's
+`graphicsExiting`, carried on that frame's `draw-submitted` fact), 0 until then and after a new
+entrance. The outputs drill anchors the Hide key transition there and sizes it from
+`programExitMs`.
 
 Operation results include the correlated instance/current revision. Private edits
 retain their captured base revision; an external edit conflicts rather than being

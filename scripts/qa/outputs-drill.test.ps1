@@ -966,6 +966,18 @@ Check 'GraphicsFtb Hide transition is sized from the title''s published exit (op
   $a = New-FtbActions; $a.hide.exitMs = 2000; $a.hide.goneFrame = 6450
   $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]
   Assert ([Math]::Abs(($t.end - $t.start) - 2.25) -lt 1e-6 -and $t.publishedExitMs -eq 2000) "2000 ms exit window: $($t | ConvertTo-Json -Compress)"
+  # Review of #1703: the core's exit start frame anchors the Hide edge (the request's round trip is
+  # not in the window); the window is the published exit plus 0.25 s from there.
+  $a = New-FtbActions; $a.hide.exitMs = 313.333; $a.hide.exitStartFrame = 6424; $a.hide.goneFrame = 6445
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $hideEdge = @($doc.edges | Where-Object { $_.kind -eq 'hide' })[0].at
+  Assert ([Math]::Abs($hideEdge - [Math]::Round(6423.5 / 60, 6)) -lt 1e-6) "hide edge at the exit start frame: $hideEdge"
+  $t = @($doc.transitions)[-1]
+  Assert ([Math]::Abs($t.start - $hideEdge) -lt 1e-6 -and [Math]::Abs(($t.end - $t.start) - 0.563333) -lt 1e-5) "window from the exit start: $($t | ConvertTo-Json -Compress)"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'Hide' }).Count -eq 0) 'an exit inside its window is not a plan problem'
+  Assert ([Math]::Abs(@($doc.graphicOn)[-1].end - $hideEdge) -lt 1e-6) 'the graphic-on window runs to the exit start'
+  $a = New-FtbActions; $a.hide.exitMs = 313.333; $a.hide.exitStartFrame = 6400; $a.hide.goneFrame = 6445
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit start frame 6400 is not after') 'an exit start at or before the Hide is refused'
   # A tiny published exit keeps the fixed 0.5 s floor; nothing published keeps the fixed cap.
   $a = New-FtbActions; $a.hide.exitMs = 100
   $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]

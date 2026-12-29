@@ -239,7 +239,12 @@ function Invoke-DrillFtbStep([string]$Kind) {
       if (-not (Test-DrillFtbInstanceOnProgram $titleBefore)) { throw 'The drill title is not on Program at Hide time.' }
       # The exit its Program revision plays, as the core publishes it (sizes the Hide transition).
       if ($titleBefore.PSObject.Properties['programExitMs'] -and [double]$titleBefore.programExitMs -gt 0) { $obs.exitMs = [double]$titleBefore.programExitMs }
+      # Latency evidence (Hide request -> exit drawn): how long the request took to come back
+      # through the control API and the shell, and the first snapshot frame after it did.
+      $requestClock = [Diagnostics.Stopwatch]::StartNew()
       Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId)
+      $obs.requestMs = [Math]::Round($requestClock.Elapsed.TotalMilliseconds, 1)
+      $obs.requestReturnedUtc = [DateTime]::UtcNow.ToString('o')
     }
   }
   $deadline = [DateTime]::UtcNow.AddSeconds(5)
@@ -268,6 +273,10 @@ function Invoke-DrillFtbStep([string]$Kind) {
         # read before the request and also carries the action's round trip).
         $title = Get-DrillFtbInstance $s $script:DrillFtbTitleRowId
         if ($title -and (Test-DrillFtbInstanceOnProgram $title) -and [string]$title.visibility -ne 'exiting') { $obs.lastOnAirFrame = $frame }
+        # The Program frame the core drew the title's exit from (programExitStartFrame): it is
+        # published only while the exit runs, so it is caught here, before the title is gone.
+        if ($title -and $title.PSObject.Properties['programExitStartFrame'] -and [double]$title.programExitStartFrame -gt 0) { $obs.exitStartFrame = [long]$title.programExitStartFrame }
+        if (-not $obs.ContainsKey('frameAfter')) { $obs.frameAfter = $frame }
         # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
         $left = @($s.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })
         if (-not $left.Count) { $obs.goneFrame = $frame; $done = $true }

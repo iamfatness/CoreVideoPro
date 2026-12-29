@@ -2274,6 +2274,7 @@ class D3D11Compositor final : public ICompositor {
         if (resource && resource != layer.plan.graphicsPreparedResource)
           traceFrame->graphicsFacts.push_back({layer.plan.graphicsInstanceId, layer.plan.graphicsRevision, "ready", "", resource});
         traceFrame->graphicsFacts.push_back({layer.plan.graphicsInstanceId, layer.plan.graphicsRevision, "draw-submitted", ""});
+        traceFrame->graphicsFacts.back().exiting = layer.plan.graphicsExiting;
       }
       return;
     }

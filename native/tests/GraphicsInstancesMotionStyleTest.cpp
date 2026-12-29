@@ -382,6 +382,41 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheProgramExitDuration) {
   ASSERT_TRUE(ok);
 }
 
+// The snapshot publishes the Program frame the exit started on: the first frame drawn
+// in its exit motion (a draw-submitted fact with `exiting`) after the Hide; frames before
+// it, and later exiting frames, do not move it.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.create("lt", body)) << reason(f.state);
+  f.ready("lt");
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
+  f.composed("lt");
+  const auto drawn = [&](int64_t number, bool exiting) {
+    ProgramFrame frame;
+    frame.frameNumber = number;
+    corevideo::modules::GraphicsFrameFact fact;
+    fact.instanceId = "lt";
+    fact.revision = uint64_t(revisionOf(f.state, "lt"));
+    fact.state = "draw-submitted";
+    fact.exiting = exiting;
+    frame.graphicsFacts.push_back(fact);
+    f.state.observe(frame);
+  };
+  drawn(5, false);
+  EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "on air, no exit yet";
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", revisionOf(f.state, "lt")}})))
+      << reason(f.state);
+  drawn(6, false);  // a frame drawn before the exit reached the render
+  EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programExitStartFrame"));
+  drawn(9, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame"));
+  drawn(10, true);
+  EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "the first exiting frame, not the latest";
+}
+
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   Fixture f;
   ASSERT_TRUE(f.load());
