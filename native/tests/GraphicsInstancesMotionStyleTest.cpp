@@ -370,6 +370,16 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheProgramExitDuration) {
     body["animations"] = Json::Object{{"layers", "whole"}, {"out", Json::Object{{"type", "none"}}}};
   }, ok));
   ASSERT_TRUE(ok);
+  // animations.speed plays the exit that many times as fast: the published exit is wall-clock.
+  EXPECT_EQ(100, shownExitMs([](Json::Object& body) {
+    body["animations"] = Json::Object{{"layers", "whole"}, {"speed", 2}, {"out", Json::Object{{"type", "fade"}, {"durationMs", 200}}}};
+  }, ok));
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(kStyleAOutMs / 2, shownExitMs([](Json::Object& body) {
+    body["motionStyle"] = "motion-a";
+    body["animations"] = Json::Object{{"speed", 2}};
+  }, ok));
+  ASSERT_TRUE(ok);
 }
 
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {

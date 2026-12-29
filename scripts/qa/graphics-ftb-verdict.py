@@ -82,9 +82,10 @@ Transitions (a graphic animating in or out, FTB ramping) are key frames that
 are counted and not judged. They are capped, and a file that breaks a cap is
 invalid, so every output is NOT JUDGED (never PASS):
   - each transition lasts at most 0.5 s (MAX_TRANSITION_SECONDS), unless it carries
-    publishedExitMs (the graphic's exit as the core publishes it, programExitMs):
-    then at most that exit plus EXIT_MARGIN_SECONDS, never over
-    MAX_EXIT_TRANSITION_SECONDS;
+    publishedExitMs (the graphic's exit as the core publishes it, programExitMs,
+    at most MAX_PUBLISHED_EXIT_SECONDS): then at most that exit plus
+    EXIT_MARGIN_SECONDS. The drill never writes a longer exit (it holds the Hide as
+    a plan problem instead); a document that does is malformed and refused;
   - each starts at a declared edge (within 1 ms): the Show, Hide, FTB on or
     FTB off action that caused it;
   - all transitions together last at most 10 % (MAX_TRANSITION_SHARE) of the
@@ -137,7 +138,7 @@ MAX_TRANSITION_SECONDS = 0.5
 # plus this margin (the snapshot trails the render by up to 4 frames on each side, plus
 # the request's own latency), and never longer than the absolute cap.
 EXIT_MARGIN_SECONDS = 0.25
-MAX_EXIT_TRANSITION_SECONDS = 2.0
+MAX_PUBLISHED_EXIT_SECONDS = 2.0
 MAX_TRANSITION_SHARE = 0.10
 EDGE_MATCH_SECONDS = 0.001
 RATE_TOLERANCE = 0.01      # measured frame rate within 1 % of the expected rate
@@ -175,9 +176,9 @@ def _transition(entry, where):
     window = _window(entry, where)
     exit_ms = entry.get('publishedExitMs')
     if exit_ms is not None:
-        if isinstance(exit_ms, bool) or not isinstance(exit_ms, (int, float)) or not 0 < exit_ms <= 1000 * MAX_EXIT_TRANSITION_SECONDS:
+        if isinstance(exit_ms, bool) or not isinstance(exit_ms, (int, float)) or not 0 < exit_ms <= 1000 * MAX_PUBLISHED_EXIT_SECONDS:
             raise ValueError(f'{where}.publishedExitMs: expected a positive exit of at most '
-                             f'{MAX_EXIT_TRANSITION_SECONDS:g} s in ms')
+                             f'{MAX_PUBLISHED_EXIT_SECONDS:g} s in ms')
         window['publishedExitMs'] = float(exit_ms)
     return window
 
@@ -185,8 +186,7 @@ def _transition(entry, where):
 def transition_cap(window):
     """This transition's longest allowed length, seconds."""
     if 'publishedExitMs' in window:
-        return min(MAX_EXIT_TRANSITION_SECONDS, max(MAX_TRANSITION_SECONDS,
-                                                    window['publishedExitMs'] / 1000 + EXIT_MARGIN_SECONDS))
+        return max(MAX_TRANSITION_SECONDS, window['publishedExitMs'] / 1000 + EXIT_MARGIN_SECONDS)
     return MAX_TRANSITION_SECONDS
 
 

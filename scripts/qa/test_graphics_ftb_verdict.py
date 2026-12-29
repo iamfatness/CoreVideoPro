@@ -161,7 +161,7 @@ class PublishedExitTransitions(unittest.TestCase):
         self.assertEqual(ftb.transition_cap({'start': 0, 'end': 1}), 0.5)
         self.assertAlmostEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 750}), 1.0)
         self.assertEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 100}), 0.5)  # never below the fixed cap
-        self.assertEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 1990}), 2.0)  # never over the absolute cap
+        self.assertAlmostEqual(ftb.transition_cap({'start': 0, 'end': 1, 'publishedExitMs': 2000}), 2.25)  # the full exit, never clamped
         intervals(**self.WINDOWS, transitions=((100.8, 101.75, 750),))      # 0.95 s within 0.75 + 0.25
         with self.assertRaisesRegex(ValueError, 'the cap is 0.5 s'):
             intervals(**self.WINDOWS, transitions=((100.8, 101.75),))      # no published exit: fixed cap

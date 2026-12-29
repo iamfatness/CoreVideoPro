@@ -452,7 +452,9 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
   the verdict's fixed 0.5 s cap. Hide uses the title's own exit when the core publishes it (`programExitMs`, read
   from the snapshot just before the Hide; `docs/reference/volt-native-instances.md`): that exit plus 0.25 s
   (`EXIT_MARGIN_SECONDS`: the snapshot trails the render by up to 4 frames each side, plus the request's latency),
-  never under 0.5 s and never over 2 s, carried as `publishedExitMs`. The verdict allows that transition exactly
+  never under 0.5 s, carried as `publishedExitMs`. A published exit over 2 s is never clamped and never passed on: it
+  is a plan problem on the Hide alone ("published exit 3000 ms exceeds the 2 s drill cap"), so only the key row is
+  NOT JUDGED and every other row is still judged. The verdict allows that transition exactly
   that length and no more. A layered lower third exits in about 0.75 s, layer by layer; the fixed 0.5 s cap read
   the tail of that exit as alpha with no graphic on air, so the key could not be judged. Alpha after the published
   exit plus its margin is still a failure, and an exit seen gone later than that is a plan problem (NOT JUDGED).

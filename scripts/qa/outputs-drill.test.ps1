@@ -953,6 +953,19 @@ Check 'GraphicsFtb Hide transition is sized from the title''s published exit (op
   # Gone later than the published exit plus its margin: a plan problem naming the published exit.
   $a = New-FtbActions; $a.hide.exitMs = 750; $a.hide.goneFrame = 6470
   Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'published 750 ms exit') 'an exit past its published length is reported'
+  # Review of #1703: an exit over the 2 s drill cap is a plan problem on the Hide alone, never clamped
+  # and never passed on: the Hide keeps the fixed cap with no publishedExitMs, every other window stays.
+  $a = New-FtbActions; $a.hide.exitMs = 3000
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  Assert (@($doc.planProblems) -match 'published exit 3000 ms exceeds the 2 s drill cap') "over-cap exit reported: $(@($doc.planProblems) -join '; ')"
+  Assert (@($doc.transitions | Where-Object { $null -ne $_['publishedExitMs'] }).Count -eq 0) 'an over-cap exit is never passed to the verdict'
+  $t = @($doc.transitions)[-1]
+  Assert ([Math]::Abs(($t.end - $t.start) - 0.5) -lt 1e-6) 'the Hide keeps the fixed cap'
+  Assert (@($doc.graphicOn).Count -eq 2 -and @($doc.ftbSteady).Count -eq 1 -and @($doc.transitions).Count -eq 4) 'every other window is still planned'
+  # A 2000 ms exit is the full exit plus the margin (2.25 s), not clamped.
+  $a = New-FtbActions; $a.hide.exitMs = 2000; $a.hide.goneFrame = 6450
+  $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]
+  Assert ([Math]::Abs(($t.end - $t.start) - 2.25) -lt 1e-6 -and $t.publishedExitMs -eq 2000) "2000 ms exit window: $($t | ConvertTo-Json -Compress)"
   # A tiny published exit keeps the fixed 0.5 s floor; nothing published keeps the fixed cap.
   $a = New-FtbActions; $a.hide.exitMs = 100
   $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]

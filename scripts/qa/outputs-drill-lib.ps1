@@ -58,7 +58,8 @@ $script:DrillFtbFrameMargin = 4
 $script:DrillFtbTransitionSeconds = 0.5
 # The Hide transition, when the title's exit is published (programExitMs): that exit
 # plus this margin (graphics-ftb-verdict.py EXIT_MARGIN_SECONDS; the verdict refuses
-# a longer one). Never longer than DrillFtbMaxExitSeconds (its MAX_EXIT_TRANSITION_SECONDS).
+# a longer one). A published exit over DrillFtbMaxExitSeconds (its
+# MAX_PUBLISHED_EXIT_SECONDS) is a plan problem on the Hide alone, never clamped.
 $script:DrillFtbExitMarginSeconds = 0.25
 $script:DrillFtbMaxExitSeconds = 2.0
 $script:DrillNdiDestinations = @('ndi', 'ndi-graphics')
@@ -1609,10 +1610,10 @@ function Get-DrillCollectionDeadlineUtc {
 
 function Get-DrillFtbTimelineEndUtc {
   # The latest the graphics timeline can end: the settle, Hide, its transition
-  # (at most DrillFtbMaxExitSeconds when sized from the published exit) and the
-  # step's own polling.
+  # (at most DrillFtbMaxExitSeconds plus the margin when sized from the published
+  # exit) and the step's own polling.
   param([Parameter(Mandatory)][DateTime]$CollectionStartUtc)
-  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbMaxExitSeconds + $script:DrillFtbStepSeconds)
+  return $CollectionStartUtc.AddSeconds(45 + $script:DrillFtbTimeline.hide + $script:DrillFtbMaxExitSeconds + $script:DrillFtbExitMarginSeconds + $script:DrillFtbStepSeconds)
 }
 
 function Get-DrillReceiverCoverageProblems {
@@ -1738,8 +1739,14 @@ function New-DrillFtbIntervals {
     # as long as the core says it is; with none published it stays the fixed cap.
     $hideCap = $cap; $exitMs = $null
     if ((& $has $hide 'exitMs') -and [double]$hide.exitMs -gt 0) {
-      $exitMs = [double]$hide.exitMs
-      $hideCap = [Math]::Min($script:DrillFtbMaxExitSeconds, [Math]::Max($cap, [Math]::Round($exitMs / 1000 + $script:DrillFtbExitMarginSeconds, 6)))
+      if ([double]$hide.exitMs -gt 1000 * $script:DrillFtbMaxExitSeconds) {
+        # Review of #1703: never clamp it (the window would end before the exit does) and never pass it
+        # on (the verdict would refuse the whole document): it holds the Hide, and so the key row, alone.
+        $problems.Add("Hide: published exit $([double]$hide.exitMs) ms exceeds the $($script:DrillFtbMaxExitSeconds) s drill cap")
+      } else {
+        $exitMs = [double]$hide.exitMs
+        $hideCap = [Math]::Max($cap, [Math]::Round($exitMs / 1000 + $script:DrillFtbExitMarginSeconds, 6))
+      }
     }
     & $edge $hideEdge 'hide' $hideCap $exitMs
     if (-not (& $has $hide 'goneFrame')) { $problems.Add('Hide: the drill graphics never read hidden in a snapshot') }
