@@ -57,6 +57,53 @@ TEST(RecordingTrackWorker, OverflowIsBoundedAndCannotEraseAcceptedTailOrOtherMed
   EXPECT_EQ(worker.evidence().queuedVideo, 0u);
 }
 
+// #1658 review: drop logging is rate limited (first 5, then every 100th) and
+// the file's exact total is logged once, while the counters stay exact.
+TEST(RecordingTrackWorker, DropLogIsRateLimitedWithExactCountsAndOneTotalLine) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([] {}, [] {}, 2, 2);
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  for (int i = 0; i < 2; ++i) ASSERT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  constexpr int kDrops = 250;
+  for (int i = 0; i < kDrops; ++i) EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  auto evidence = worker.evidence();
+  EXPECT_EQ(evidence.droppedVideo, static_cast<uint64_t>(kDrops));
+  EXPECT_EQ(evidence.dropLinesLogged, 5u + kDrops / 100) << "first 5, then the 100th and 200th";
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 0u) << "the total is logged when the file ends";
+  worker.close(); release.set_value(); worker.join();
+  evidence = worker.evidence();
+  EXPECT_EQ(evidence.droppedVideo, static_cast<uint64_t>(kDrops));
+  EXPECT_EQ(evidence.dropLinesLogged, 7u);
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 1u);
+}
+
+// #1658 review: an abandoned writer never reaches its exit on time, so the
+// total is logged at abandonment, and a late exit does not print it again.
+TEST(RecordingTrackWorker, AbandonedWriterLogsItsDropTotalOnce) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  auto worker = std::make_unique<RecordingTrackWorker>([] {}, [] {}, 2, 2);
+  worker->post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  for (int i = 0; i < 2; ++i) ASSERT_TRUE(worker->post(RecordingTrackWorker::Kind::Video, [] {}));
+  for (int i = 0; i < 106; ++i) EXPECT_FALSE(worker->post(RecordingTrackWorker::Kind::Video, [] {}));
+  worker->close();
+  EXPECT_FALSE(worker->joinFor(std::chrono::milliseconds(50)));
+  worker->abandon();
+  auto evidence = worker->evidence();
+  EXPECT_EQ(evidence.droppedVideo, 106u);
+  EXPECT_EQ(evidence.dropLinesLogged, 6u) << "first 5 and the 100th";
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 1u) << "abandonment logs the total";
+  release.set_value();
+  for (int i = 0; i < 500 && !worker->exited(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  ASSERT_TRUE(worker->exited());
+  EXPECT_EQ(worker->evidence().dropTotalLinesLogged, 1u) << "a late exit must not print it twice";
+  worker.reset();
+}
+
 TEST(RecordingTrackWorker, WriteExceptionIsReportedAndFinalizationStillRuns) {
   bool finalized = false;
   RecordingTrackWorker worker([] {}, [&] { finalized = true; });

@@ -55,6 +55,9 @@ class RecordingTrackWorker {
     // exit within its join bound.
     uint64_t abandonedItems = 0;
     bool abandoned = false;
+    // #1658 review: drop log lines this file emitted (per-drop lines under the
+    // rate limit, and the one exit/abandon total line).
+    uint64_t dropLinesLogged = 0, dropTotalLinesLogged = 0;
     std::string error;
   };
   RecordingTrackWorker(std::function<void()> initialize, std::function<void()> finalize,
@@ -207,6 +210,9 @@ class RecordingTrackWorker {
     closed_ = true;
     evidence_.abandoned = true;
     evidence_.abandonedItems += queue_.size();
+    // #1658 review: a wedged write or finalize (or a hung initialize) never
+    // reaches the worker's exit, so the exact drop total is logged here.
+    logDropTotalLocked();
     for (const auto& item : queue_) if (item.pooled) startupPool_->fetch_sub(item.bytes, std::memory_order_acq_rel);
     queue_.clear();
     evidence_.queuedVideo = evidence_.queuedAudio = 0;
@@ -273,7 +279,14 @@ class RecordingTrackWorker {
   // went unlogged under the rate limit.
   void logDropTotal() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (dropEvents_ <= kDropLogFirst) return;
+    logDropTotalLocked();
+  }
+  // Caller holds mutex_. Once per file: whichever of abandon() and the
+  // worker's exit comes first prints it.
+  void logDropTotalLocked() {
+    if (dropEvents_ <= kDropLogFirst || dropTotalLogged_) return;
+    dropTotalLogged_ = true;
+    ++evidence_.dropTotalLinesLogged;
     ::corevideo::core::nativeLogf("[recording-queue-drop] file=%s total drops=%llu video=%llu audio=%llu "
         "startup_video=%llu startup_audio=%llu (logged the first %llu and every %llu-th)\n",
         label_.empty() ? "-" : label_.c_str(), static_cast<unsigned long long>(dropEvents_),
@@ -291,6 +304,7 @@ class RecordingTrackWorker {
     // the file's total when it exits (logDropTotal).
     ++dropEvents_;
     if (dropEvents_ > kDropLogFirst && dropEvents_ % kDropLogEvery != 0) return;
+    ++evidence_.dropLinesLogged;
     const auto now = std::chrono::steady_clock::now();
     const long long sinceFirstPostMs = firstPostAt_.time_since_epoch().count() == 0 ? -1LL
         : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - firstPostAt_).count());
@@ -332,6 +346,7 @@ class RecordingTrackWorker {
   std::string label_;                                     // #1656: drop log name
   static constexpr uint64_t kDropLogFirst = 5, kDropLogEvery = 100;  // #1658 review: drop log rate limit
   uint64_t dropEvents_ = 0;                               // every drop, logged or not (mutex_)
+  bool dropTotalLogged_ = false;                          // total line printed (mutex_)
   std::chrono::milliseconds steadyHold_{0};               // #1656: see setSteadyHold
   std::chrono::steady_clock::time_point withinSteadySince_{};
   std::chrono::steady_clock::time_point firstPostAt_{};   // #1656: drop log timing

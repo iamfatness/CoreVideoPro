@@ -3616,12 +3616,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           const auto e = iso->worker->evidence();
           const bool ceiling = verdict == CloseVerdict::Ceiling;
           ::corevideo::core::nativeLogf("[iso-writer] ABANDONED source=%s name=%s: %s at %lldms after Stop "
-              "(discarded %llu queued items; video items completed=%llu). The recording lane continues; the file keeps "
+              "(discarded %llu queued items; video items completed=%llu; dropped_video=%llu dropped_audio=%llu). "
+              "The recording lane continues; the file keeps "
               "its completed fragments and finalizes late if the write ever returns (#1030)\n",
               iso->sourceId.c_str(), iso->displayName.c_str(),
               ceiling ? "still working when the close passed its finalize ceiling" : "no progress within the bound",
               sinceJoinBegin(), static_cast<unsigned long long>(e.abandonedItems),
-              static_cast<unsigned long long>(e.completedVideo));
+              static_cast<unsigned long long>(e.completedVideo),
+              static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.droppedAudio));
           const std::string warning = ceiling
               ? "ISO writer for " + iso->displayName + " was still working when the " +
                     std::to_string(trackFinalizeCeiling_.count() / 1000) + " s close limit passed; its " +

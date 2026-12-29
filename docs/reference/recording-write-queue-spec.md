@@ -187,7 +187,9 @@ plus the startup pool (up to 2 GiB + 1 GiB on a 16 GiB machine). Each ISO close 
 `high_water_bytes`, `byte_capacity` (its steady byte room) and
 `last_overflow`. Queue drops are logged for the first 5 per file and then every
 100th, each with its running number; the counters stay exact, and a file with
-more drops logs one `total drops=...` line when its writer exits. Every recording file's write-side
+more drops logs one `total drops=...` line when its writer exits, or when
+Stop abandons a wedged writer (whichever comes first; the `ABANDONED` line also
+carries `dropped_video` and `dropped_audio`). Every recording file's write-side
 calls are timed (`RecordingTimedByteStream`): a slow one logs
 `[recording-io]`, and a blocked `WriteSample` logs `[recording-writer] ...
 WriteSample blocked` with the file's slow-call count at that moment.
