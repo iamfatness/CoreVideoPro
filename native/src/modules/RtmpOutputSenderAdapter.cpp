@@ -3611,10 +3611,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // frames out before the caller closes (a close inside the latency window drops
     // them: measured 1-4 of 195 lost without this). Not on a wedged pipe.
     int64_t holdMs = 0;
+    bool holdAfterVideoEof = false;
     if (wasRunning && protocol_.isSrt && !writer.drainTimedOut) {
       holdMs = srtStopHoldMs_;
       if (const char* overrideMs = std::getenv("COREVIDEO_SRT_STOP_HOLD_MS")) holdMs = std::atoll(overrideMs);
-      if (holdMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
+      const char* order = std::getenv("COREVIDEO_SRT_STOP_ORDER_EXPERIMENT");
+      holdAfterVideoEof = order && std::string(order) == "video-first";
+      if (holdMs > 0 && !holdAfterVideoEof) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
     }
     bool ffmpegTerminated = false;
     const auto encoderStopped = std::chrono::steady_clock::now();
@@ -3633,6 +3636,31 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (ffmpegStdin_) {
       CloseHandle(ffmpegStdin_);
       ffmpegStdin_ = nullptr;
+    }
+    if (holdAfterVideoEof && holdMs > 0) {
+      // Measurement: video EOF first, the audio input stays open (silence) for the hold.
+      const int channels = (std::max)(1, activeAudioChannels_);
+      const int rate = (std::max)(8000, activeAudioSampleRate_);
+      const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(holdMs);
+      const bool pcm = audioPipeServer_ && activeAudioPresent_ && !(useGpuDirect_ && useSharedAac_);
+      while (std::chrono::steady_clock::now() < holdEnd) {
+        if (pcm) {
+          std::vector<uint8_t> silence(static_cast<size_t>(rate / 50) * channels * sizeof(float), 0);
+          std::lock_guard<std::mutex> lock(audioQueueMutex_);
+          audioQueuedBytes_ += silence.size();
+          audioQueue_.push_back(std::move(silence));
+        }
+        audioQueueCv_.notify_one();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+      const auto queueDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+      while (std::chrono::steady_clock::now() < queueDeadline) {
+        {
+          std::lock_guard<std::mutex> lock(audioQueueMutex_);
+          if (audioQueue_.empty()) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
     }
     closeAudioPipe();
     HANDLE process = nullptr;
