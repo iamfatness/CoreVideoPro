@@ -1,4 +1,5 @@
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+#include "LocalHttpPutServer.h"  // winsock2 before <windows.h>
 #include "compositor/ComPtrLite.h"
 #include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
@@ -971,8 +972,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
 
 // #1707: RTMP and HLS take the same transport stream into FFmpeg (bounded video
 // PES, the padding PES that ends the video at a stop). A local RTMP listener records an FLV;
-// HLS runs when COREVIDEO_TEST_HLS_PUT_URL names a PUT server and
-// COREVIDEO_TEST_HLS_DIR the folder it writes. Each must decode with no error and
+// HLS PUTs to a local server (LocalHttpPutServer.h). Each must decode with no error and
 // hold every picture the sender wrote (HLS: every picture of its finished segments).
 TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
   namespace fs = std::filesystem;
@@ -1081,11 +1081,11 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     EXPECT_EQ(pictures, stop->videoUnitsWritten) << "RTMP: sent and received pictures differ";
   }
 
-  const char* hlsUrl = std::getenv("COREVIDEO_TEST_HLS_PUT_URL");
-  const char* hlsDir = std::getenv("COREVIDEO_TEST_HLS_DIR");
-  if (!hlsUrl || !hlsDir) {
-    std::fprintf(stderr, "MISSING_EVIDENCE: COREVIDEO_TEST_HLS_PUT_URL/COREVIDEO_TEST_HLS_DIR unset; HLS mux not run\n");
-  } else {
+  {  // HLS: the sender PUTs its playlist and segments to a local server.
+    const fs::path hlsDir = work / "hls";
+    corevideo::tests::LocalHttpPutServer server(hlsDir);
+    ASSERT_GT(server.port(), 0) << "could not start the local HLS PUT server";
+    const std::string hlsUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/live/playlist.m3u8";
     auto sender = corevideo::modules::createHlsOutputSender();
     ASSERT_NE(sender, nullptr);
     corevideo::modules::OutputDestinationSettings settings;

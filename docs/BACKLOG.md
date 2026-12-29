@@ -120,6 +120,13 @@ Gaps found across the CoreVideo suite on 2026-12-26 (Pro backlog, platform and C
 | [Edge #9](https://github.com/iamfatness/CoreVideoEdge/issues/9) | **New.** Edge Comms never tested live; decide with the owner whether it continues or folds into Connect. |
 | [#539](https://github.com/iamfatness/CoreVideoPro/issues/539) | Existing, parked. Hosted cloud production (ZoomISO Cloud / MXL). |
 
+## Stream latency follow-ups — December 29 (unranked intake, from #1707)
+
+| Issue | Scope |
+|---|---|
+| [#1713](https://github.com/iamfatness/CoreVideoPro/issues/1713) | **New (next release).** FFmpeg still holds each picture about 17 ms after the TS demuxer on a stream copy (#1711 removed the demuxer's frame: 33.8 -> 17.0 ms). Find the stage and remove or document it; every stream gains a frame. |
+| [#1712](https://github.com/iamfatness/CoreVideoPro/issues/1712) | **New.** `MultiviewSrtSpike.ShippingSenderAudPlacementLatency` delivers ~8 fps at ~6 s on the dev box (before and after #1711); the harness cannot measure. Fix it so release latency figures (#1572) can cite it. |
+
 ## Owner ideas — December 12 (unranked intake)
 
 Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.
