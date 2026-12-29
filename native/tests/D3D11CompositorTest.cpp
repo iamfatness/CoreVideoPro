@@ -1683,6 +1683,159 @@ TEST(D3D11Compositor, GraphicsKeyIsFullyTransparentWhenNoGraphicIsOnAir) {
   EXPECT_NE(0u, previewPixelRgba(program.preview, 160, 90) & 0x00ffffffu);  // Program has its picture
 }
 
+// #1695: does a live canvas change (#1612) draw graphics with a stale raster for a
+// frame or two? Every frame across the change, in both directions, the graphic's box
+// on Program and on the NDI key (matched to that frame) is normalised to 1920x1080
+// and compared with the settled box. A frame more than 2 px off is the defect.
+// Program is read from the 1920x1080 NV12 output tap (the fill every 1080p output
+// takes): one frame is rendered and its own tap awaited before the next, so each
+// reading is that frame's. (The CPU preview is a 320x180 thumbnail: 6 px per pixel,
+// too coarse for this.) The key is read at the canvas size. Frozen graphics clock:
+// nothing moves, so every correct frame carries the same graphic.
+namespace {
+struct NormalizedBox { double left = 1e9, top = 1e9, right = -1, bottom = -1; bool any = false; };
+void growBox(NormalizedBox& box, int x, int y, double sx, double sy) {
+  box.any = true;
+  box.left = (std::min)(box.left, x * sx); box.top = (std::min)(box.top, y * sy);
+  box.right = (std::max)(box.right, (x + 1) * sx); box.bottom = (std::max)(box.bottom, (y + 1) * sy);
+}
+// Program: luma that differs from the video background's by more than 12 levels.
+NormalizedBox programGraphicBox(const std::vector<uint8_t>& nv12, int width, int height, int backgroundY) {
+  NormalizedBox box;
+  const double sx = 1920.0 / width, sy = 1080.0 / height;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      if (std::abs(static_cast<int>(nv12[static_cast<size_t>(y) * width + x]) - backgroundY) > 12) growBox(box, x, y, sx, sy);
+  return box;
+}
+// Key: pixels with alpha >= 128.
+NormalizedBox keyGraphicBox(const std::vector<uint8_t>& bgra, int width, int height) {
+  NormalizedBox box;
+  const double sx = 1920.0 / width, sy = 1080.0 / height;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      if (bgra[(static_cast<size_t>(y) * width + x) * 4 + 3] >= 128) growBox(box, x, y, sx, sy);
+  return box;
+}
+double boxError(const NormalizedBox& a, const NormalizedBox& b) {
+  if (!a.any || !b.any) return 1e9;
+  return (std::max)((std::max)(std::abs(a.left - b.left), std::abs(a.top - b.top)),
+                    (std::max)(std::abs(a.right - b.right), std::abs(a.bottom - b.bottom)));
+}
+}  // namespace
+
+TEST(D3D11Compositor, GraphicsStayInPlaceOnProgramAndKeyOnEveryFrameAcrossALiveCanvasChange) {
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  tick = 30000;  // ms: well past any build-in; frozen from here
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  const auto planAt = [&](int width, int height, bool withGraphic = true) {
+    auto value = fullRectParticipantPlan("canvas-change", "p-key", width, height);
+    if (withGraphic) rig.graphics.append(value, false);
+    value.graphicsKeyReadback = true;
+    value.fullProgramReadback = true;  // the NV12 output tap
+    return value;
+  };
+  struct Reading { int64_t frame = 0; NormalizedBox program, key; int programW = 0, programH = 0, tapW = 0, tapH = 0, keyW = 0, keyH = 0; bool keyRead = false; };
+  int backgroundY = -1;
+  // One frame: render, await THIS frame's tap, then its key (matched by frame number).
+  // keyWaitMs: how long to wait for THIS frame's key before giving up on it.
+  const auto read = [&](const corevideo::modules::CompositorRenderPlan& value, Reading& out, int keyWaitMs = 300) {
+    std::shared_ptr<const std::vector<uint8_t>> drained;
+    int w = 0, h = 0;
+    while (rig.compositor->takeVcamNv12Shared(drained, w, h)) {}
+    const auto program = rig.render(value);
+    out = {};
+    out.frame = program.frameNumber;
+    out.programW = program.width; out.programH = program.height;
+    std::shared_ptr<const std::vector<uint8_t>> nv12;
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+         std::chrono::steady_clock::now() < until;) {
+      if (rig.compositor->takeVcamNv12Shared(nv12, w, h) && nv12) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!nv12 || w <= 0 || h <= 0) return false;
+    out.tapW = w; out.tapH = h;
+    if (backgroundY < 0) backgroundY = (*nv12)[static_cast<size_t>(4) * w + 4];
+    out.program = programGraphicBox(*nv12, w, h, backgroundY);
+    corevideo::modules::GraphicsKeySelection key;
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(keyWaitMs);
+         std::chrono::steady_clock::now() < until;) {
+      const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      if (rig.compositor->selectGraphicsKey(program.frameNumber, nowMs, key) && !key.stale && key.exact) {
+        out.keyRead = true; out.keyW = key.frame.width; out.keyH = key.frame.height;
+        out.key = keyGraphicBox(*key.frame.bgra, key.frame.width, key.frame.height);
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+  };
+
+  // The background luma: a frame of video only (top-left), then settle at 1080p.
+  Reading reading;
+  ASSERT_TRUE(read(planAt(1920, 1080, false), reading)) << "the NV12 tap never delivered";
+  for (int i = 0; i < 10; ++i) ASSERT_TRUE(read(planAt(1920, 1080), reading));
+  ASSERT_TRUE(reading.keyRead);
+  const auto programReference = reading.program;
+  const auto keyReference = reading.key;
+  ASSERT_TRUE(programReference.any);
+  ASSERT_TRUE(keyReference.any);
+  std::printf("[canvas-change-test] settled 1080p (tap %dx%d, key %dx%d): program %.1f,%.1f..%.1f,%.1f key %.1f,%.1f..%.1f,%.1f\n",
+              reading.tapW, reading.tapH, reading.keyW, reading.keyH,
+              programReference.left, programReference.top, programReference.right, programReference.bottom,
+              keyReference.left, keyReference.top, keyReference.right, keyReference.bottom);
+
+  // Review of #1701: every rendered frame is evaluated, from the first after the switch: Program is
+  // rendered at the new canvas, its graphic is in place, and its key (wherever read) is the canvas
+  // size. Nothing is re-rendered: the first kSwitchFrames frames after each switch wait longer
+  // (kSwitchKeyWaitMs) for their OWN key, and one whose key is never read is a failure, so a
+  // switchover frame can neither hide as unread nor be replaced by a later render.
+  constexpr int kSwitchFrames = 6, kFramesPerDirection = 40, kSwitchKeyWaitMs = 1000, kSettledKeyWaitMs = 300;
+  int offFrames = 0, measured = 0, unreadSwitchFrames = 0, unreadSettled = 0, settled = 0;
+  const auto across = [&](int width, int height, const char* direction) {
+    for (int i = 0; i < kFramesPerDirection; ++i) {
+      const bool switchFrame = i < kSwitchFrames;
+      ASSERT_TRUE(read(planAt(width, height), reading, switchFrame ? kSwitchKeyWaitMs : kSettledKeyWaitMs))
+          << direction << " frame " << i;
+      ++measured;
+      EXPECT_EQ(width, reading.programW) << direction << " frame " << i << ": Program rendered at another canvas";
+      EXPECT_EQ(height, reading.programH) << direction << " frame " << i;
+      if (reading.keyRead) {
+        EXPECT_EQ(width, reading.keyW) << direction << " frame " << i << ": the key is not the canvas size";
+        EXPECT_EQ(height, reading.keyH) << direction << " frame " << i;
+      } else if (switchFrame) {
+        ++unreadSwitchFrames;
+        EXPECT_TRUE(false) << direction << " frame " << i << ": its key was never read (switchover frame)";
+      } else {
+        ++unreadSettled;
+      }
+      if (!switchFrame) ++settled;
+      const double programError = boxError(reading.program, programReference);
+      const double keyError = reading.keyRead ? boxError(reading.key, keyReference) : 0.0;
+      const bool off = programError > 2.0 || keyError > 2.0;
+      if (off) ++offFrames;
+      if (off || switchFrame)
+        std::printf("[canvas-change-test] %s i=%d frame=%lld program %dx%d tap %dx%d %.1f,%.1f..%.1f,%.1f (err %.1f) "
+                    "key %dx%d%s %.1f,%.1f..%.1f,%.1f (err %.1f)%s\n", direction, i, static_cast<long long>(reading.frame),
+                    reading.programW, reading.programH, reading.tapW, reading.tapH, reading.program.left, reading.program.top,
+                    reading.program.right, reading.program.bottom, programError, reading.keyW, reading.keyH,
+                    reading.keyRead ? "" : " (not read)", reading.key.left, reading.key.top, reading.key.right,
+                    reading.key.bottom, keyError, off ? " OFF" : "");
+    }
+  };
+  across(3840, 2160, "1080p->4K");
+  across(1920, 1080, "4K->1080p");
+  std::printf("[canvas-change-test] %d of %d frames off by more than 2 px (switchover keys unread %d; settled keys unread %d of %d)\n",
+              offFrames, measured, unreadSwitchFrames, unreadSettled, settled);
+  EXPECT_EQ(0, offFrames) << "a frame drew the graphic away from its settled place (#1695)";
+  EXPECT_EQ(0, unreadSwitchFrames);
+  EXPECT_LE(unreadSettled, settled / 4) << "most settled frames' keys were read";
+}
+
 // Mid-animation (building in at half progress) and a cross-fade (layer at half
 // opacity): the key carries PARTIAL alpha, and keying it over the video still
 // reproduces Program exactly, which is only true for straight alpha.
