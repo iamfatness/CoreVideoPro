@@ -444,3 +444,44 @@ TEST(ProgramGridClock, TwoDestinationsShareOneContinuousGridAndBothEndInSync) {
   EXPECT_EQ(videoSlot + constA - (f + corevideo::modules::slotsSinceAnchor(kNow, *anchorA, kGridFps)), 0);
   EXPECT_EQ(videoSlot + constB - (f + corevideo::modules::slotsSinceAnchor(kNow, *anchorB, kGridFps)), 0);
 }
+
+// #1690 follow-up: a destination's constant offset to its encoder's session grid
+// (what the stream sender applies; its sink thread touches nothing else).
+TEST(SessionGridShift, LatchesOncePerRunAndOnlyOnTheGridPath) {
+  corevideo::modules::SessionGridShift shift;
+  constexpr int64_t kSlot = 10'000'000LL / 60;
+  // Not a grid session (VideoToolbox, or no GPU encoder): never a shift.
+  shift.beginRun(false);
+  shift.noteSessionAnchor(1000);
+  EXPECT_FALSE(shift.needsSessionAnchor());
+  EXPECT_FALSE(shift.shiftSlots(1000, 60).has_value());
+  // A grid session: nothing until both anchors exist, then one latched value.
+  shift.beginRun(true);
+  EXPECT_TRUE(shift.needsSessionAnchor());
+  EXPECT_FALSE(shift.shiftSlots(1000, 60).has_value()) << "no session anchor yet";
+  shift.noteSessionAnchor(1000);
+  EXPECT_FALSE(shift.needsSessionAnchor());
+  EXPECT_FALSE(shift.shiftSlots(corevideo::modules::SessionGridShift::kNone, 60).has_value()) << "no audio anchor yet";
+  EXPECT_EQ(shift.shiftSlots(1000 + kSlot, 60), -1);  // this destination anchored one slot late
+  EXPECT_EQ(shift.shiftSlots(1000 + 5 * kSlot, 60), -1) << "latched: a later anchor never re-times a running stream";
+  // One announcement per run (the latch's log line), again after a restart.
+  EXPECT_TRUE(shift.takeAnnouncement());
+  EXPECT_FALSE(shift.takeAnnouncement());
+  shift.beginRun(true);
+  EXPECT_TRUE(shift.takeAnnouncement());
+}
+
+// A stream stopped and restarted on the same sender: the constant is recomputed
+// from the NEW run's anchors, never the previous run's.
+TEST(SessionGridShift, ARestartedStreamRecomputesFromItsNewAnchors) {
+  corevideo::modules::SessionGridShift shift;
+  constexpr int64_t kSlot = 10'000'000LL / 60;
+  shift.beginRun(true);
+  shift.noteSessionAnchor(5000);
+  ASSERT_EQ(shift.shiftSlots(5000 + 2 * kSlot, 60), -2);
+  shift.beginRun(true);  // stop, then start again
+  EXPECT_TRUE(shift.needsSessionAnchor());
+  EXPECT_FALSE(shift.shiftSlots(5000 + 2 * kSlot, 60).has_value()) << "the previous run's latch carried over";
+  shift.noteSessionAnchor(9000);
+  EXPECT_EQ(shift.shiftSlots(9000, 60), 0);
+}

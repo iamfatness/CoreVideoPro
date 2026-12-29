@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -297,6 +299,58 @@ class ProgramGridClock {
   mutable std::mutex mutex_;
   bool anchored_ = false;
   int64_t anchorK100ns_ = 0;
+};
+
+// #1690 follow-up: one destination's CONSTANT offset to its encoder's session
+// grid (ProgramGridClock): slotsSinceAnchor(session anchor K, this destination's
+// audio anchor K), latched once per stream run and never a per-frame correction.
+//
+// Threads and locks. beginRun() and noteSessionAnchor() run on the sender thread;
+// shiftSlots() runs on the encoder sink thread while the sender holds its
+// bitstream queue lock. Everything here is atomic, so the sink thread never calls
+// into the encoder. Lock order: the shared encoder pool's lock may be held while a
+// sink takes the bitstream lock (an encoder can publish synchronously inside
+// submit), so the bitstream lock must NEVER be held while taking the pool lock:
+// the session's anchor (a pool call) is read on the sender thread, outside it.
+class SessionGridShift {
+ public:
+  static constexpr int64_t kNone = INT64_MIN;
+
+  // A new stream run: forget the session anchor and the latch.
+  void beginRun(bool encoderKeepsGrid) {
+    gridSession_.store(encoderKeepsGrid, std::memory_order_release);
+    sessionAnchorK_.store(kNone, std::memory_order_release);
+    latchedSlots_.store(kNone, std::memory_order_release);
+    announced_.store(false, std::memory_order_release);
+  }
+  // Sink thread: true exactly once per run, for the one log line of the latch.
+  [[nodiscard]] bool takeAnnouncement() { return !announced_.exchange(true, std::memory_order_acq_rel); }
+  [[nodiscard]] bool gridSession() const { return gridSession_.load(std::memory_order_acquire); }
+  [[nodiscard]] bool needsSessionAnchor() const {
+    return gridSession() && sessionAnchorK_.load(std::memory_order_acquire) == kNone;
+  }
+  // Sender thread, outside the bitstream lock: the encoder's session anchor once it has one.
+  void noteSessionAnchor(std::optional<int64_t> sessionK) {
+    if (sessionK && gridSession()) sessionAnchorK_.store(*sessionK, std::memory_order_release);
+  }
+  // Sink thread: the constant slots for this run, latched on the first call that
+  // has both anchors (`audioAnchorK` == kNone: this destination has none yet);
+  // nullopt before that, and always on a run whose encoder keeps no grid.
+  [[nodiscard]] std::optional<int64_t> shiftSlots(int64_t audioAnchorK, int fps) {
+    if (!gridSession()) return std::nullopt;
+    if (const int64_t latched = latchedSlots_.load(std::memory_order_acquire); latched != kNone) return latched;
+    const int64_t sessionK = sessionAnchorK_.load(std::memory_order_acquire);
+    if (sessionK == kNone || audioAnchorK == kNone) return std::nullopt;
+    const int64_t slots = slotsSinceAnchor(sessionK, audioAnchorK, fps);
+    latchedSlots_.store(slots, std::memory_order_release);
+    return slots;
+  }
+
+ private:
+  std::atomic<bool> gridSession_{false};
+  std::atomic<int64_t> sessionAnchorK_{kNone};
+  std::atomic<int64_t> latchedSlots_{kNone};
+  std::atomic<bool> announced_{false};
 };
 
 // The anchor's own K, from a stamped AAC packet (nullopt if unanchored).
