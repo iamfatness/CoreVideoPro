@@ -4,6 +4,9 @@
 // folder by the request path's file name, plain or chunked, and accepts DELETE.
 // Windows only; include before <windows.h> (winsock2 must come first).
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX  // this header can be the first to pull in <windows.h>
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
