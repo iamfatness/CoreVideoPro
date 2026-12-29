@@ -1632,16 +1632,18 @@ TEST(D3D11Compositor, GraphicsStayInPlaceOnProgramAndKeyOnEveryFrameAcrossALiveC
     value.fullProgramReadback = true;  // the NV12 output tap
     return value;
   };
-  struct Reading { int64_t frame = 0; NormalizedBox program, key; int tapW = 0, tapH = 0, keyW = 0, keyH = 0; bool keyRead = false; };
+  struct Reading { int64_t frame = 0; NormalizedBox program, key; int programW = 0, programH = 0, tapW = 0, tapH = 0, keyW = 0, keyH = 0; bool keyRead = false; };
   int backgroundY = -1;
   // One frame: render, await THIS frame's tap, then its key (matched by frame number).
-  const auto read = [&](const corevideo::modules::CompositorRenderPlan& value, Reading& out) {
+  // keyWaitMs: how long to wait for THIS frame's key before giving up on it.
+  const auto read = [&](const corevideo::modules::CompositorRenderPlan& value, Reading& out, int keyWaitMs = 300) {
     std::shared_ptr<const std::vector<uint8_t>> drained;
     int w = 0, h = 0;
     while (rig.compositor->takeVcamNv12Shared(drained, w, h)) {}
     const auto program = rig.render(value);
     out = {};
     out.frame = program.frameNumber;
+    out.programW = program.width; out.programH = program.height;
     std::shared_ptr<const std::vector<uint8_t>> nv12;
     for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
          std::chrono::steady_clock::now() < until;) {
@@ -1653,7 +1655,7 @@ TEST(D3D11Compositor, GraphicsStayInPlaceOnProgramAndKeyOnEveryFrameAcrossALiveC
     if (backgroundY < 0) backgroundY = (*nv12)[static_cast<size_t>(4) * w + 4];
     out.program = programGraphicBox(*nv12, w, h, backgroundY);
     corevideo::modules::GraphicsKeySelection key;
-    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(keyWaitMs);
          std::chrono::steady_clock::now() < until;) {
       const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1681,31 +1683,51 @@ TEST(D3D11Compositor, GraphicsStayInPlaceOnProgramAndKeyOnEveryFrameAcrossALiveC
               programReference.left, programReference.top, programReference.right, programReference.bottom,
               keyReference.left, keyReference.top, keyReference.right, keyReference.bottom);
 
-  int offFrames = 0, measured = 0, keysRead = 0, keysAt4k = 0;
+  // Review of #1701: every frame from the first after the switch is rendered at the new canvas and
+  // its key (wherever read) is the canvas size; the first kSwitchFrames frames after each switch
+  // MUST have their key read (that frame's own key is awaited, then the render is retried, as
+  // KeyRig::keyed does, when the reader skipped it), so a switchover frame can never hide as unread.
+  constexpr int kSwitchFrames = 6, kFramesPerDirection = 40, kRetries = 5;
+  int offFrames = 0, measured = 0, unreadSwitchFrames = 0, unreadSettled = 0, settled = 0;
   const auto across = [&](int width, int height, const char* direction) {
-    for (int i = 0; i < 40; ++i) {
-      ASSERT_TRUE(read(planAt(width, height), reading)) << direction << " frame " << i;
+    for (int i = 0; i < kFramesPerDirection; ++i) {
+      const bool switchFrame = i < kSwitchFrames;
+      ASSERT_TRUE(read(planAt(width, height), reading, switchFrame ? 500 : 300)) << direction << " frame " << i;
+      for (int retry = 0; switchFrame && !reading.keyRead && retry < kRetries; ++retry)
+        ASSERT_TRUE(read(planAt(width, height), reading, 500)) << direction << " frame " << i << " retry " << retry;
       ++measured;
+      EXPECT_EQ(width, reading.programW) << direction << " frame " << i << ": Program rendered at another canvas";
+      EXPECT_EQ(height, reading.programH) << direction << " frame " << i;
+      if (reading.keyRead) {
+        EXPECT_EQ(width, reading.keyW) << direction << " frame " << i << ": the key is not the canvas size";
+        EXPECT_EQ(height, reading.keyH) << direction << " frame " << i;
+      } else if (switchFrame) {
+        ++unreadSwitchFrames;
+        EXPECT_TRUE(false) << direction << " frame " << i << ": its key was never read (switchover frame)";
+      } else {
+        ++unreadSettled;
+      }
+      if (!switchFrame) ++settled;
       const double programError = boxError(reading.program, programReference);
       const double keyError = reading.keyRead ? boxError(reading.key, keyReference) : 0.0;
-      if (reading.keyRead) { ++keysRead; if (reading.keyW == 3840) ++keysAt4k; }
       const bool off = programError > 2.0 || keyError > 2.0;
       if (off) ++offFrames;
-      if (off || i < 6)
-        std::printf("[canvas-change-test] %s i=%d frame=%lld tap %dx%d program %.1f,%.1f..%.1f,%.1f (err %.1f) "
+      if (off || switchFrame)
+        std::printf("[canvas-change-test] %s i=%d frame=%lld program %dx%d tap %dx%d %.1f,%.1f..%.1f,%.1f (err %.1f) "
                     "key %dx%d%s %.1f,%.1f..%.1f,%.1f (err %.1f)%s\n", direction, i, static_cast<long long>(reading.frame),
-                    reading.tapW, reading.tapH, reading.program.left, reading.program.top, reading.program.right,
-                    reading.program.bottom, programError, reading.keyW, reading.keyH, reading.keyRead ? "" : " (not read)",
-                    reading.key.left, reading.key.top, reading.key.right, reading.key.bottom, keyError, off ? " OFF" : "");
+                    reading.programW, reading.programH, reading.tapW, reading.tapH, reading.program.left, reading.program.top,
+                    reading.program.right, reading.program.bottom, programError, reading.keyW, reading.keyH,
+                    reading.keyRead ? "" : " (not read)", reading.key.left, reading.key.top, reading.key.right,
+                    reading.key.bottom, keyError, off ? " OFF" : "");
     }
   };
   across(3840, 2160, "1080p->4K");
   across(1920, 1080, "4K->1080p");
-  std::printf("[canvas-change-test] %d of %d frames off by more than 2 px (keys read %d, at 4K %d)\n",
-              offFrames, measured, keysRead, keysAt4k);
+  std::printf("[canvas-change-test] %d of %d frames off by more than 2 px (switchover keys unread %d; settled keys unread %d of %d)\n",
+              offFrames, measured, unreadSwitchFrames, unreadSettled, settled);
   EXPECT_EQ(0, offFrames) << "a frame drew the graphic away from its settled place (#1695)";
-  EXPECT_GE(keysRead, measured * 3 / 4) << "most frames' keys were read";
-  EXPECT_GT(keysAt4k, 0) << "the 4K canvas was actually rendered";
+  EXPECT_EQ(0, unreadSwitchFrames);
+  EXPECT_LE(unreadSettled, settled / 4) << "most settled frames' keys were read";
 }
 
 // Mid-animation (building in at half progress) and a cross-fade (layer at half
