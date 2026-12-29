@@ -1780,6 +1780,15 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
     if (fact.state == "draw-submitted") {
       if (instance.program && instance.program->number == fact.revision && instance.firstDrawSubmittedFrame == 0) {
         instance.firstDrawSubmittedFrame = frame.frameNumber;automation_.composed(instance.id,fact.revision,monotonicMs_()); changed = true;
+        // #1716: the Show's first drawn Program frame (a later Update's revision keeps it).
+        if (instance.entryTiming.appliedMs > 0 && instance.entryTiming.firstDrawFrame == 0 && frame.frameNumber > 0) {
+          instance.entryTiming.firstDrawFrame = frame.frameNumber;
+          instance.entryTiming.firstDrawRenderedMs = monotonicMs_();
+          if (tickFrame_ == frame.frameNumber) {
+            instance.entryTiming.firstDrawTickStartMs = tickStartMs_;
+            instance.entryTiming.firstDrawPlanBuiltMs = tickPlanBuiltMs_;
+          }
+        }
       }
       // The first frame drawn in its exit motion is the frame its exit started on.
       if (fact.exiting && instance.program && instance.program->number == fact.revision && instance.exitStartFrame == 0 &&
@@ -2085,6 +2094,11 @@ void GraphicsInstances::stampShowRequest(Instance& instance) {
   instance.showByScene = sceneEntryApplying_;  // a cut's tie entry (P3)
   instance.showByTake = takeEntryApplying_;    // a Take's rider or layout cue (Smart move gate)
   instance.slotRefusal.clear();
+  // #1716: the Show's latency trace starts at the request that asked for it (a pending Show
+  // adopted later keeps it; adoptPending never re-stamps).
+  instance.entryTiming = {};
+  instance.entryTiming.request = requestStamp_;
+  instance.entryTiming.appliedMs = monotonicMs_();
 }
 
 bool GraphicsInstances::show(Instance& instance, bool fromCue, bool adoptPending) {
@@ -2354,28 +2368,37 @@ double GraphicsInstances::exitDurationMs(const Revision& revision) {
       (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
 }
 
-std::vector<int64_t> GraphicsInstances::exitFramesAwaitingDelivery() const {
+std::vector<int64_t> GraphicsInstances::framesAwaitingDelivery() const {
   std::vector<int64_t> frames;
-  for (const auto& [id, instance] : instances_)
+  for (const auto& [id, instance] : instances_) {
     if (instance.exitStartFrame > 0 && instance.exitTiming.firstDrawDeliveredMs == 0) frames.push_back(instance.exitStartFrame);
+    if (instance.program && instance.entryTiming.firstDrawFrame > 0 && instance.entryTiming.firstDrawDeliveredMs == 0)
+      frames.push_back(instance.entryTiming.firstDrawFrame);
+  }
   return frames;
 }
 
 void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
   if (frameNumber <= 0) return;
   bool changed = false;
-  for (auto& [id, instance] : instances_)
+  for (auto& [id, instance] : instances_) {
     if (instance.exitStartFrame == frameNumber && instance.exitTiming.firstDrawDeliveredMs == 0) {
       instance.exitTiming.firstDrawDeliveredMs = deliveredMs; changed = true;
     }
+    if (instance.entryTiming.firstDrawFrame == frameNumber && instance.entryTiming.firstDrawDeliveredMs == 0) {
+      instance.entryTiming.firstDrawDeliveredMs = deliveredMs; changed = true;
+    }
+  }
   if (changed) publish();
 }
 
 void GraphicsInstances::noteReply(double requestReceivedMs, const ReplyStamp& reply) {
   if (requestReceivedMs <= 0) return;
   bool changed = false;
-  for (auto& [id, instance] : instances_)
+  for (auto& [id, instance] : instances_) {
     if (instance.exitTiming.request.receivedMs == requestReceivedMs) { instance.exitTiming.reply = reply; changed = true; }
+    if (instance.entryTiming.request.receivedMs == requestReceivedMs) { instance.entryTiming.reply = reply; changed = true; }
+  }
   if (changed) publish();
 }
 
@@ -2756,6 +2779,18 @@ bool GraphicsInstances::hasCue() const {
 
 void GraphicsInstances::publish() {
   projectPreview();
+  // #1705 exit / #1716 entry latency trace, on the core's steady clock (ms).
+  const auto latencyJson = [](const auto& timing, int64_t firstDrawFrame) {
+    return Json(Json::Object{
+        {"requestReceivedMs", timing.request.receivedMs}, {"requestReceivedUtcMs", timing.request.receivedUtcMs},
+        {"requestDequeuedMs", timing.request.dequeuedMs}, {"coreAcquiredMs", timing.request.coreAcquiredMs},
+        {"appliedMs", timing.appliedMs}, {"firstDrawFrame", double(firstDrawFrame)},
+        {"firstDrawTickStartMs", timing.firstDrawTickStartMs}, {"firstDrawPlanBuiltMs", timing.firstDrawPlanBuiltMs},
+        {"firstDrawRenderedMs", timing.firstDrawRenderedMs}, {"firstDrawDeliveredMs", timing.firstDrawDeliveredMs},
+        {"replyAssembleStartMs", timing.reply.assembleStartMs}, {"replyProjectedMs", timing.reply.projectedMs},
+        {"replySerializedMs", timing.reply.serializedMs}, {"replyEnqueuedMs", timing.reply.enqueuedMs},
+        {"replyWrittenMs", timing.reply.writtenMs}});
+  };
   const auto sortedIds = [](const std::set<std::string>& values) {
     Json::Array ids; for (const auto& id : values) ids.emplace_back(id); return ids;  // std::set: sorted
   };
@@ -2830,22 +2865,8 @@ void GraphicsInstances::publish() {
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"programExitMs", instance.program ? exitDurationMs(*instance.program) : 0.},
       {"programExitStartFrame", instance.program ? double(instance.exitStartFrame) : 0.},
-      {"programExitTiming", instance.program && instance.exitTiming.appliedMs > 0 ? Json(Json::Object{
-          {"requestReceivedMs", instance.exitTiming.request.receivedMs},
-          {"requestReceivedUtcMs", instance.exitTiming.request.receivedUtcMs},
-          {"requestDequeuedMs", instance.exitTiming.request.dequeuedMs},
-          {"coreAcquiredMs", instance.exitTiming.request.coreAcquiredMs},
-          {"appliedMs", instance.exitTiming.appliedMs},
-          {"firstDrawFrame", double(instance.exitStartFrame)},
-          {"firstDrawTickStartMs", instance.exitTiming.firstDrawTickStartMs},
-          {"firstDrawPlanBuiltMs", instance.exitTiming.firstDrawPlanBuiltMs},
-          {"firstDrawRenderedMs", instance.exitTiming.firstDrawRenderedMs},
-          {"firstDrawDeliveredMs", instance.exitTiming.firstDrawDeliveredMs},
-          {"replyAssembleStartMs", instance.exitTiming.reply.assembleStartMs},
-          {"replyProjectedMs", instance.exitTiming.reply.projectedMs},
-          {"replySerializedMs", instance.exitTiming.reply.serializedMs},
-          {"replyEnqueuedMs", instance.exitTiming.reply.enqueuedMs},
-          {"replyWrittenMs", instance.exitTiming.reply.writtenMs}}) : Json{}},
+      {"programExitTiming", instance.program && instance.exitTiming.appliedMs > 0 ? latencyJson(instance.exitTiming, instance.exitStartFrame) : Json{}},
+      {"programEntryTiming", instance.program && instance.entryTiming.appliedMs > 0 ? latencyJson(instance.entryTiming, instance.entryTiming.firstDrawFrame) : Json{}},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

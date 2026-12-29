@@ -487,6 +487,66 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheHideLatencyTrace) {
   EXPECT_EQ(10030, timing().getNumber("replyWrittenMs"));
 }
 
+// #1716: a Show's latency trace. The Show request's stamp and apply time, the first Program
+// frame its entrance is drawn on (render time and tick), that frame's delivery and the
+// reply, on the same clock as the Hide's. A later Update's new revision keeps the Show's.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheShowLatencyTrace) {
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.create("lt", body)) << reason(f.state);
+  f.ready("lt");
+  EXPECT_TRUE(rowFor(f.state, "lt")->get("programEntryTiming")->isNull()) << "not shown yet";
+  GraphicsInstances::RequestStamp stamp;
+  stamp.receivedMs = 4990; stamp.receivedUtcMs = 1.7e12; stamp.dequeuedMs = 4991; stamp.coreAcquiredMs = 4993;
+  f.state.setRequestStamp(stamp);
+  f.now = 5000;
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})))
+      << reason(f.state);
+  f.state.setRequestStamp({});
+  const auto timing = [&] { return *rowFor(f.state, "lt")->get("programEntryTiming"); };
+  EXPECT_EQ(4990, timing().getNumber("requestReceivedMs"));
+  EXPECT_EQ(1.7e12, timing().getNumber("requestReceivedUtcMs"));
+  EXPECT_EQ(4991, timing().getNumber("requestDequeuedMs"));
+  EXPECT_EQ(4993, timing().getNumber("coreAcquiredMs"));
+  EXPECT_EQ(5000, timing().getNumber("appliedMs"));
+  EXPECT_EQ(0, timing().getNumber("firstDrawFrame"));
+  const auto shownRevision = uint64_t(rowFor(f.state, "lt")->getNumber("programRevision"));
+  f.now = 5021;
+  ProgramFrame frame;
+  frame.frameNumber = 12;
+  corevideo::modules::GraphicsFrameFact fact;
+  fact.instanceId = "lt"; fact.revision = shownRevision; fact.state = "draw-submitted";
+  frame.graphicsFacts.push_back(fact);
+  f.state.noteTick(12, 5004, 5006);  // the tick that rendered frame 12
+  f.state.observe(frame);
+  EXPECT_EQ(12, timing().getNumber("firstDrawFrame"));
+  EXPECT_EQ(5004, timing().getNumber("firstDrawTickStartMs"));
+  EXPECT_EQ(5006, timing().getNumber("firstDrawPlanBuiltMs"));
+  EXPECT_EQ(5021, timing().getNumber("firstDrawRenderedMs"));
+  const auto awaiting = f.state.framesAwaitingDelivery();
+  EXPECT_NE(awaiting.end(), std::find(awaiting.begin(), awaiting.end(), int64_t(12))) << "the entrance frame waits for its delivery";
+  f.state.noteDelivered(11, 5030);  // an earlier frame: not this entrance's
+  EXPECT_EQ(0, timing().getNumber("firstDrawDeliveredMs"));
+  f.state.noteDelivered(12, 5055);
+  EXPECT_EQ(5055, timing().getNumber("firstDrawDeliveredMs"));
+  f.state.noteDelivered(12, 5070);  // a repeat of the frame does not move it
+  EXPECT_EQ(5055, timing().getNumber("firstDrawDeliveredMs"));
+  const auto delivered = f.state.framesAwaitingDelivery();
+  EXPECT_EQ(delivered.end(), std::find(delivered.begin(), delivered.end(), int64_t(12))) << "delivered: no longer looked up";
+  GraphicsInstances::ReplyStamp reply;
+  reply.assembleStartMs = 5001; reply.projectedMs = 5004; reply.serializedMs = 5014; reply.enqueuedMs = 5014; reply.writtenMs = 5018;
+  f.state.noteReply(4990, reply);
+  EXPECT_EQ(5018, timing().getNumber("replyWrittenMs"));
+  // A later frame of the same Show (or a new revision's first draw) never re-anchors it.
+  ProgramFrame later;
+  later.frameNumber = 40;
+  later.graphicsFacts.push_back(fact);
+  f.state.observe(later);
+  EXPECT_EQ(12, timing().getNumber("firstDrawFrame"));
+}
+
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   Fixture f;
   ASSERT_TRUE(f.load());
