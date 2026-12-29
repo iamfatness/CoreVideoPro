@@ -574,10 +574,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 - `-ForceSwitchStallMs <1-500>` (with `-LiveCanvasChange`) sets `COREVIDEO_QA_SWITCH_STALL_MS` for the launch, so the render
   thread stalls once at each switch. Missed slots then really happen inside the switch windows, and the run proves the counted
   held-repeat path on every output, not only that no slot was missed. The shell never sets it.
-- **NDI Program (sender)** judges NDI at the sender, because the NDI capture tool cannot keep up with a 4K Program.
-  Over the measured interval it compares the NDI sender with the Program buffer, both read from the same snapshots:
-  - `framesSent` must equal `programBuffer.delivered` (one send per delivery);
-  - `programHeldFrames` must equal `programBuffer.heldDeliveries` (every repeat counted).
+- **NDI Program (sender)** judges NDI at the sender: one send per Program delivery, every held repeat counted. It reads
+  the NDI sender and the Program buffer from the same snapshots (`samples.ndjson`), as two gaps:
+  - `programBuffer.deliveredTotal - framesSent` (deliveries not sent; `deliveredTotal` spans live resizes);
+  - `programBuffer.heldDeliveries - programHeldFrames` (held repeats not counted).
+
+  The NDI worker keeps up to 3 pending frames (#1688), so at any snapshot a delivery can still be in flight and the
+  first gap jitters by a frame or two with nothing lost; a lost frame raises it for good. So each gap is read as its
+  floor (its smallest value, nothing in flight) over 10 snapshots outside the measured interval: the lead-in just
+  before its start and the sampling tail just after its end. The drill samples both: the settle before the measured
+  interval and the NDI captures' tail after it. Every loss inside the interval lies between the two floors wherever it
+  falls, so the sender passes only when neither floor moved (`missing` and `uncountedHeld` 0). The row also reports
+  `inFlightMax`, the most deliveries in flight at a snapshot inside the interval. A loss within the lead-in or the tail
+  reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED.
 - The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
   3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.
 - Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).

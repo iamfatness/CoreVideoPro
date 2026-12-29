@@ -910,27 +910,62 @@ class NdiSenderJudge(unittest.TestCase):
         return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
                 'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held}}
 
+    def framed(self, rows, lead=(0, 0), tail=(0, 0)):
+        """rows inside [10, 1000]; a lead-in snapshot before it and a tail snapshot after it,
+        each with the given (sent gap, held gap) relative to the first / last row."""
+        first, last = rows[0], rows[-1]
+        base_sent = first['programBuffer']['deliveredTotal'] - first['senders'][0]['framesSent']
+        base_held = first['programBuffer']['heldDeliveries'] - first['senders'][0]['programHeldFrames']
+        def at(qpc, at_row, gaps):  # a settled snapshot: the first row's gaps plus `gaps`
+            pb = at_row['programBuffer']
+            return self.row(qpc, pb['deliveredTotal'] - base_sent - gaps[0], pb['heldDeliveries'] - base_held - gaps[1],
+                            pb['deliveredTotal'], pb['heldDeliveries'])
+        return [at(5, first, lead)] + rows + [at(1005, last, tail)]
+
     def test_one_send_per_delivery_and_every_held_counted_passes(self):
-        v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)], 0, 100)
+        v = judge.ndi_sender_verdict(self.framed([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)]), 10, 1000)
         self.assertTrue(v['passed'])
         self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
 
     def test_a_missing_send_or_an_uncounted_hold_fails(self):
-        for last in (self.row(20, 699, 6, 1100, 6), self.row(20, 700, 5, 1100, 6)):
-            v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), last], 0, 100)
+        for last, tail in ((self.row(20, 699, 6, 1100, 6), (1, 0)), (self.row(20, 700, 5, 1100, 6), (0, 1))):
+            v = judge.ndi_sender_verdict(self.framed([self.row(10, 100, 0, 500, 0), last], tail=tail), 10, 1000)
             self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_without_a_lead_in_or_a_tail_it_is_not_judged(self):
+        rows = [self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)]
+        for samples, words in ((rows + self.framed(rows)[-1:], 'before the measured start'),
+                               (self.framed(rows)[:1] + rows, 'after the measured end')):
+            v = judge.ndi_sender_verdict(samples, 10, 1000)
+            self.assertIn(words, v['error'])
+            self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'NOT JUDGED')
+
+    def test_a_loss_late_in_the_interval_is_caught_for_sends_and_holds(self):
+        # Review of #1693: the in-flight jitter's minimum in the last 10 snapshots falls at i=12;
+        # a loss from i=13 on was invisible to a floor taken inside the interval. The tail floor sees it.
+        jitter = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 2, 1]
+        for field in ('sent', 'held'):
+            rows = []
+            for i, j in enumerate(jitter):
+                lost = 1 if i >= 13 else 0
+                sent = 100 + 30 * i - j - (lost if field == 'sent' else 0)
+                held = 2 * i - (lost if field == 'held' else 0)
+                rows.append(self.row(10 + i, sent, held, 100 + 30 * i, 2 * i))
+            tail = (1, 0) if field == 'sent' else (0, 1)
+            v = judge.ndi_sender_verdict(self.framed(rows, lead=(0, 0), tail=tail), 10, 1000)
+            key = 'missing' if field == 'sent' else 'uncountedHeld'
+            self.assertEqual((v[key], v['passed']), (1, False), field)
 
     def test_a_frame_in_flight_at_a_snapshot_is_not_missing_but_a_lost_one_is(self):
         # #1689: up to 3 frames pending on the NDI worker; the gap jitters 0..2 at snapshots.
         jitter = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 2, 1]
         rows = [self.row(10 + i, 100 + 30 * i - j, 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
-        rows[-1] = self.row(10 + len(jitter) - 1, 100 + 30 * (len(jitter) - 1) - 1, 0, 100 + 30 * (len(jitter) - 1), 0)
-        v = judge.ndi_sender_verdict(rows, 0, 1000)
+        v = judge.ndi_sender_verdict(self.framed(rows, lead=(0, 0), tail=(0, 0)), 10, 1000)
         self.assertNotEqual(v['framesSent'], v['delivered'])     # the old two-snapshot delta read "missing 1"
         self.assertEqual((v['missing'], v['passed'], v['inFlightMax']), (0, True, 2))
         self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
         lost = [self.row(10 + i, 100 + 30 * i - j - (1 if i >= 10 else 0), 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
-        v = judge.ndi_sender_verdict(lost, 0, 1000)
+        v = judge.ndi_sender_verdict(self.framed(lost, lead=(0, 0), tail=(1, 0)), 10, 1000)
         self.assertEqual((v['missing'], v['passed']), (1, False))
         self.assertIn('1 missing', judge.ndi_sender_row(v, 'p')['reason'])
 

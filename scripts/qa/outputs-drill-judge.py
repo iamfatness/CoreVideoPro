@@ -339,15 +339,22 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     #1689: the NDI worker keeps up to 3 pending frames (#1688), so at any one snapshot
     a delivery may still be in flight: delivered - framesSent jitters by a frame or
     two and a delta between two single snapshots can read "missing 1" with nothing
-    lost. A lost frame raises that gap for good. So each gap is taken as its FLOOR,
-    the smallest over the first and over the last EDGE_SAMPLES snapshots, and the
-    sender passes when the floor did not move."""
-    rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
-
+    lost. A lost frame raises that gap for good. So each gap is taken as its FLOOR
+    (its smallest value, where nothing was in flight) over EDGE_SAMPLES snapshots
+    OUTSIDE the measured interval: the lead-in just before its start and the
+    sampling tail just after its end. Every loss inside the interval then lies
+    between the two floors, wherever it falls (a floor taken inside the interval
+    misses a loss after that floor's minimum). The sender passes when the floor did
+    not move. A loss within the lead-in or the tail reads as missing too: loud, never
+    a silent pass. With no lead-in or no tail the row is NOT JUDGED."""
     def sender(row):
         return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
 
-    rows = [r for r in rows if sender(r) and isinstance(r.get('programBuffer'), dict)]
+    usable = [r for r in samples if isinstance(r.get('qpc'), str) and sender(r) and isinstance(r.get('programBuffer'), dict)]
+    usable.sort(key=lambda r: int(r['qpc']))
+    rows = [r for r in usable if start_qpc <= int(r['qpc']) <= end_qpc]
+    lead = [r for r in usable if int(r['qpc']) < start_qpc][-EDGE_SAMPLES:]
+    tail = [r for r in usable if int(r['qpc']) > end_qpc][:EDGE_SAMPLES]
     if len(rows) < 2:
         return {'error': f'no {destination} sender in the measured samples'}
     a, b = rows[0], rows[-1]
@@ -365,12 +372,28 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
         return out
     out['senderHeld'] = sb['programHeldFrames'] - sa['programHeldFrames']
     out['bufferHeld'] = b['programBuffer']['heldDeliveries'] - a['programBuffer']['heldDeliveries']
-    sent_gaps = [r['programBuffer']['deliveredTotal'] - (sender(r).get('framesSent') or 0) for r in rows]
-    held_gaps = [r['programBuffer']['heldDeliveries'] - sender(r)['programHeldFrames'] for r in rows]
-    edge = max(1, min(EDGE_SAMPLES, len(rows) // 2))
-    out['missing'] = min(sent_gaps[-edge:]) - min(sent_gaps[:edge])
-    out['uncountedHeld'] = min(held_gaps[-edge:]) - min(held_gaps[:edge])
-    out['inFlightMax'] = max(g - min(sent_gaps) for g in sent_gaps)
+    if not lead or not tail:
+        out['error'] = (f"no {destination} snapshots {'before the measured start' if not lead else 'after the measured end'} "
+                        'to settle the in-flight gap')
+        return out
+    edges = lead + tail
+    if not all(isinstance(r['programBuffer'].get('deliveredTotal'), int) and
+               isinstance(r['programBuffer'].get('heldDeliveries'), int) and
+               isinstance(sender(r).get('programHeldFrames'), int) for r in edges):
+        out['error'] = 'the lead-in or tail snapshots do not report deliveredTotal / heldDeliveries / programHeldFrames'
+        return out
+
+    def sent_gap(r):
+        return r['programBuffer']['deliveredTotal'] - (sender(r).get('framesSent') or 0)
+
+    def held_gap(r):
+        return r['programBuffer']['heldDeliveries'] - sender(r)['programHeldFrames']
+
+    out['leadSamples'], out['tailSamples'] = len(lead), len(tail)
+    out['missing'] = min(map(sent_gap, tail)) - min(map(sent_gap, lead))
+    out['uncountedHeld'] = min(map(held_gap, tail)) - min(map(held_gap, lead))
+    floor = min(map(sent_gap, lead))
+    out['inFlightMax'] = max(0, max(sent_gap(r) - floor for r in rows))
     out['passed'] = out['missing'] == 0 and out['uncountedHeld'] == 0
     return out
 
