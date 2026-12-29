@@ -1840,6 +1840,9 @@ internal static partial class GraphicsWorkspaceLayoutProbe
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root) { for(var i=0;i<VisualTreeHelper.GetChildrenCount(root);i++) {var child=VisualTreeHelper.GetChild(root,i);yield return child;foreach(var descendant in Descendants(child))yield return descendant;} }
     private static void Require(bool value,string reason) {if(!value)throw new InvalidOperationException(reason);}
     // Reason is evaluated after the wait, so a timeout reports the state it timed out in (#970).
-    private static async Task Eventually(Func<bool> predicate, Func<string> reason) {var watch=Stopwatch.StartNew();while(!predicate()&&watch.Elapsed<TimeSpan.FromSeconds(10))await Task.Delay(30);Require(predicate(),predicate()?"":reason());}
-    private static async Task Eventually(Func<bool> predicate, string reason="Compiled Graphics controls did not load") {var watch=Stopwatch.StartNew();while(!predicate()&&watch.Elapsed<TimeSpan.FromSeconds(10))await Task.Delay(30);Require(predicate(),reason);}
+    // #1661: bounded at the shared default, and a stall names the probe line and the reason (ProbeWaits).
+    private static Task Eventually(Func<bool> predicate, Func<string> reason, [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(predicate, "graphics workspace", reason, file: file, line: line);
+    private static Task Eventually(Func<bool> predicate, string reason="Compiled Graphics controls did not load", [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(predicate))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(predicate, reason + " (" + condition + ")", file: file, line: line);
 }

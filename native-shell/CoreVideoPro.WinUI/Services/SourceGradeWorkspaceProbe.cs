@@ -123,6 +123,7 @@ internal sealed class SourceGradeWorkspaceProbe(string corePath,string reportPat
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root) {
         for(var i=0;i<VisualTreeHelper.GetChildrenCount(root);++i) {var child=VisualTreeHelper.GetChild(root,i);yield return child;foreach(var descendant in Descendants(child)) yield return descendant;}
     }
-    private static async Task Eventually(Func<bool> ready,string error) {var clock=Stopwatch.StartNew();while(!ready()) {if(clock.Elapsed>TimeSpan.FromSeconds(30)) throw new InvalidOperationException(error);await Task.Delay(20);}}
+    private static Task Eventually(Func<bool> ready,string error,[System.Runtime.CompilerServices.CallerFilePath] string file="",[System.Runtime.CompilerServices.CallerLineNumber] int line=0) =>
+        ProbeWaits.UntilAsync(ready,error,timeout:TimeSpan.FromSeconds(30),file:file,line:line);
     private static void Require(bool ready,string error) {if(!ready) throw new InvalidOperationException(error);}
 }

@@ -93,12 +93,12 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
         var away=new Button { Content="Focus target" };var panel=new StackPanel();panel.Children.Add(control);panel.Children.Add(away);window.Content=panel;
         await Eventually(()=>control.IsLoaded);
         var field=Descendants(control).OfType<TextBox>().Single();
-        field.Focus(FocusState.Programmatic);await Eventually(()=>field.FocusState!=FocusState.Unfocused);await Task.Delay(30);
-        away.Focus(FocusState.Programmatic);await Eventually(()=>away.FocusState!=FocusState.Unfocused);await Task.Delay(30);Require(control.Value==.123456789,"Focusing exact entry quantized the saved value");
-        field.Focus(FocusState.Programmatic);await Eventually(()=>field.FocusState!=FocusState.Unfocused);await Task.Delay(30);field.Text="NaN";await Task.Delay(30);
-        away.Focus(FocusState.Programmatic);await Eventually(()=>away.FocusState!=FocusState.Unfocused);await Task.Delay(30);Require(control.Value==.123456789,"Invalid entry changed a parameter");
-        field.Focus(FocusState.Programmatic);await Eventually(()=>field.FocusState!=FocusState.Unfocused);await Task.Delay(30);field.Text="0.314159";await Task.Delay(30);
-        away.Focus(FocusState.Programmatic);await Eventually(()=>away.FocusState!=FocusState.Unfocused);await Eventually(()=>control.Value==.314159);Require(control.Value==.314159,$"Exact entry did not commit unchanged: {control.Value:G}");
+        await ProbeWaits.FocusAsync(field);await Task.Delay(30);
+        await ProbeWaits.FocusAsync(away);await Task.Delay(30);Require(control.Value==.123456789,"Focusing exact entry quantized the saved value");
+        await ProbeWaits.FocusAsync(field);await Task.Delay(30);field.Text="NaN";await Task.Delay(30);
+        await ProbeWaits.FocusAsync(away);await Task.Delay(30);Require(control.Value==.123456789,"Invalid entry changed a parameter");
+        await ProbeWaits.FocusAsync(field);await Task.Delay(30);field.Text="0.314159";await Task.Delay(30);
+        await ProbeWaits.FocusAsync(away);await Eventually(()=>control.Value==.314159);Require(control.Value==.314159,$"Exact entry did not commit unchanged: {control.Value:G}");
         checks.Add("shared slider preserves untouched precision, rejects invalid entry and commits exact entry without step rounding");
         var compact = new SliderValueControl { Header="Opacity", Unit="%", DisplayScale=100, Minimum=0, Maximum=1, DefaultValue=1, Value=.4, Compact=true };
         window.Content=compact; await Eventually(()=>compact.IsLoaded);
@@ -312,10 +312,8 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
             foreach (var descendant in Descendants(child)) yield return descendant;
         }
     }
-    private static async Task Eventually(Func<bool> ready)
-    {
-        var clock = Stopwatch.StartNew();
-        while (!ready()) { if (clock.Elapsed > TimeSpan.FromSeconds(15)) throw new InvalidOperationException("Settings XAML did not load"); await Task.Delay(20); }
-    }
+    // #1661: bounded, and a stall names the probe line and the condition (ProbeWaits).
+    private static Task Eventually(Func<bool> ready, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ready))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, condition: "operator settings: " + condition, file: file, line: line);
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 }

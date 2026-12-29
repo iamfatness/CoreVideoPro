@@ -23,7 +23,7 @@ internal static partial class StudioWorkspaceLayoutProbe
         Microsoft.UI.Xaml.Controls.Button? Named(FrameworkElement root, string name) =>
             Descendants(root).OfType<Microsoft.UI.Xaml.Controls.Button>().Where(Visible).FirstOrDefault(b => AutomationProperties.GetName(b) == name);
         static void Press(Microsoft.UI.Xaml.Controls.Button button) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
-        async Task<bool> Until(Func<bool> ready) { var w = System.Diagnostics.Stopwatch.StartNew(); while (!ready()) { if (w.Elapsed > TimeSpan.FromSeconds(5)) return false; await Settle(50); } await Settle(150); return true; }
+        async Task<bool> Until(Func<bool> ready) { var ok = await ProbeWaits.SettlesAsync(ready, ProbeWaits.DefaultTimeout, page.UpdateLayout); await Settle(150); return ok; }
 
         // The approval check put an approved question on the row; start this one from a row with no text and no queue, as Manage adds it.
         var bare = playout.Playlist.Select(r => r.Id == "rail-qa" ? GraphicsRowFields.WithText(GraphicsRowFields.WithText(r with { Questions = null }, "name", ""), "title", "") : r).ToArray();
