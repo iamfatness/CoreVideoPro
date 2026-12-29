@@ -1,6 +1,7 @@
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
 #include "LocalHttpPutServer.h"  // winsock2 before <windows.h>
 #include "compositor/ComPtrLite.h"
+#include "modules/OutputFfmpegProcess.h"
 #include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
 #include "modules/Interfaces.h"
@@ -741,6 +742,22 @@ std::string readText(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
+// #1707: the FFmpeg runtime these tests drive: the one the senders resolve
+// (COREVIDEO_FFMPEG_BIN_DIR, beside the core, PATH), then C:\ffmpeg\bin. It
+// needs ffprobe beside it. Empty when there is none; the tests then FAIL - a
+// stream-stop proof that cannot run is not a pass.
+std::filesystem::path streamTestFfmpegDir() {
+  namespace fs = std::filesystem;
+  std::error_code missing;
+  std::vector<fs::path> candidates;
+  const auto resolved = corevideo::modules::resolveOutputFfmpegExecutable("");
+  if (!resolved.empty()) candidates.push_back(fs::path(resolved).parent_path());
+  candidates.emplace_back("C:\\ffmpeg\\bin");
+  for (const auto& dir : candidates)
+    if (fs::exists(dir / "ffmpeg.exe", missing) && fs::exists(dir / "ffprobe.exe", missing)) return dir;
+  return {};
+}
+
 // A full-size source of noise (one of four fixed patterns, by frame): every
 // picture encodes far over 64 KiB, so each video PES is open-ended.
 corevideo::modules::VideoFrame noiseFrame(const char* participantId, int64_t frameNumber, int width, int height) {
@@ -770,12 +787,10 @@ corevideo::modules::VideoFrame noiseFrame(const char* participantId, int64_t fra
 
 TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   namespace fs = std::filesystem;
-  const fs::path ffmpegDir = "C:\\ffmpeg\\bin";
+  const fs::path ffmpegDir = streamTestFfmpegDir();
   std::error_code missing;
-  if (!fs::exists(ffmpegDir / "ffmpeg.exe", missing) || !fs::exists(ffmpegDir / "ffprobe.exe", missing)) {
-    std::fprintf(stderr, "MISSING_EVIDENCE: ffmpeg/ffprobe absent at C:\\ffmpeg\\bin; stream stop drain unverified\n");
-    return;
-  }
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe (COREVIDEO_FFMPEG_BIN_DIR, beside the core, PATH, "
+                                     "C:\\ffmpeg\\bin): the stream-stop proof cannot run";
   auto compositor = corevideo::modules::createD3D11Compositor();
   ASSERT_TRUE(compositor != nullptr);
   const fs::path work = fs::temp_directory_path() /
@@ -976,12 +991,10 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
 // hold every picture the sender wrote (HLS: every picture of its finished segments).
 TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
   namespace fs = std::filesystem;
-  const fs::path ffmpegDir = "C:\\ffmpeg\\bin";
+  const fs::path ffmpegDir = streamTestFfmpegDir();
   std::error_code missing;
-  if (!fs::exists(ffmpegDir / "ffmpeg.exe", missing) || !fs::exists(ffmpegDir / "ffprobe.exe", missing)) {
-    std::fprintf(stderr, "MISSING_EVIDENCE: ffmpeg/ffprobe absent at C:\\ffmpeg\\bin; RTMP/HLS mux unverified\n");
-    return;
-  }
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe (COREVIDEO_FFMPEG_BIN_DIR, beside the core, PATH, "
+                                     "C:\\ffmpeg\\bin): the RTMP/HLS mux proof cannot run";
   auto compositor = corevideo::modules::createD3D11Compositor();
   ASSERT_TRUE(compositor != nullptr);
   const fs::path work = fs::temp_directory_path() /
@@ -1116,6 +1129,122 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     EXPECT_GT(segments, 0) << "HLS wrote no segment";
     EXPECT_EQ(errors, "") << "HLS: a segment does not decode";
     EXPECT_EQ(pictures, stop->videoUnitsWritten) << "HLS: sent and segmented pictures differ";
+  }
+  fs::remove_all(work, missing);
+}
+
+// #1711 review: only the operator's Stop holds the SRT connection. A supervisor
+// restart (a failure or recovery stop) is hard: no hold, the 500 ms grace, so a
+// wedged child and the listener's one caller slot are freed fast. And interrupt()
+// ends a graceful stop's hold at once (shutdown is never held up by it).
+TEST(StreamStop, OnlyTheOperatorsStopHoldsAndAnInterruptEndsTheHold) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the stop-kind proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  const fs::path work = fs::temp_directory_path() /
+                        ("corevideo-stream-kind-" + std::to_string(::GetCurrentProcessId()));
+  std::error_code missing;
+  fs::create_directories(work, missing);
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  const std::vector<float> programAudio(800u * 2u, 0.0f);
+  const auto run = [&](int port, int latencyMs, int frames, corevideo::modules::IOutputSender& sender,
+                       corevideo::modules::OutputDestinationSettings& settings, SinkProcess& sink) {
+    sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
+                              "-f data -i \"srt://127.0.0.1:" + std::to_string(port) + "?mode=listener&latency=" +
+                              std::to_string(latencyMs * 1000) + "\" -map 0 -c copy -f data \"" +
+                              (work / ("kind-" + std::to_string(port) + ".ts")).string() + "\"",
+                              work / ("kind-" + std::to_string(port) + ".log"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    settings.id = "srt";
+    settings.label = "SRT";
+    settings.protocol = "srt";
+    settings.host = "127.0.0.1";
+    settings.port = port;
+    settings.mode = "caller";
+    settings.latencyMs = latencyMs;
+    settings.ffmpegBinDirectory = ffmpegDir.string();
+    settings.videoCodec = "h265";
+    settings.width = plan.width;
+    settings.height = plan.height;
+    settings.fps = 60;
+    corevideo::modules::ProgramAacEncoder aac;
+    const bool sharedAac = aac.start();
+    if (sharedAac) sender.setSharedAacEnabled(true);
+    int64_t firstFrameNumber = -1;
+    double elapsedMs = 0;
+    auto next = std::chrono::steady_clock::now();
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < frames; ++i) {
+      const int64_t sourceFrame = start.time_since_epoch().count() + i;
+      auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+      frame.programFullBgra.width = plan.width;
+      frame.programFullBgra.height = plan.height;
+      frame.programFullBgra.bgra = programPixels;
+      if (firstFrameNumber < 0) firstFrameNumber = frame.frameNumber;
+      (void)sender.sync({"srt"}, &frame, elapsedMs, {settings}, nullptr, 2, 48000);
+      std::vector<corevideo::modules::ProgramAacPacket> packets;
+      if (sharedAac && aac.encode(programAudio, 2, 48000, packets)) {
+        for (auto& packet : packets) {
+          packet.anchorFrameNumber = firstFrameNumber;
+          packet.anchorSampleIndex = 0;
+          packet.anchorOffset100ns = 0;
+          sender.submitEncodedAudio(packet);
+        }
+      }
+      elapsedMs += 1000.0 / 60.0;
+      next += std::chrono::microseconds(16667);
+      std::this_thread::sleep_until(next);
+    }
+    if (sharedAac) aac.stop();
+    return elapsedMs;
+  };
+  const auto endSink = [](SinkProcess& sink) {
+    if (!sink.process) return;
+    if (::WaitForSingleObject(sink.process, 5000) != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
+    ::CloseHandle(sink.process);
+  };
+
+  {  // A supervisor restart stops hard.
+    auto sender = corevideo::modules::createFfmpegSrtOutputSender();
+    ASSERT_NE(sender, nullptr);
+    corevideo::modules::OutputDestinationSettings settings;
+    SinkProcess sink;
+    const double elapsedMs = run(39191, 120, 200, *sender, settings, sink);
+    const auto session = sender->restartForSupervisor("srt", elapsedMs, "1711 review: a hard stop");
+    ASSERT_FALSE(session.senders.empty());
+    const auto stop = session.senders.front().lastStop;
+    ASSERT_TRUE(stop.has_value()) << "the restart's stop was not reported";
+    EXPECT_EQ(stop->holdMs, 0) << "a failure/recovery stop held the SRT connection";
+    EXPECT_LT(stop->stopMs, 900) << "a failure/recovery stop waited past the 500 ms grace";
+    std::fprintf(stderr, "[stream-stop] supervisor restart: holdMs=%lld stopMs=%lld\n",
+                 static_cast<long long>(stop->holdMs), static_cast<long long>(stop->stopMs));
+    (void)sender->sync({}, nullptr, elapsedMs + 1);
+    sender.reset();
+    endSink(sink);
+  }
+  {  // interrupt() during an operator Stop's hold (latency 1 s: a 1.15 s hold) ends it.
+    auto sender = corevideo::modules::createFfmpegSrtOutputSender();
+    ASSERT_NE(sender, nullptr);
+    corevideo::modules::OutputDestinationSettings settings;
+    SinkProcess sink;
+    const double elapsedMs = run(39192, 1000, 200, *sender, settings, sink);
+    std::optional<corevideo::modules::OutputSender::LastStop> stop;
+    std::thread stopper([&] {
+      const auto session = sender->sync({}, nullptr, elapsedMs);
+      if (!session.senders.empty()) stop = session.senders.front().lastStop;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    sender->interrupt("srt");
+    stopper.join();
+    ASSERT_TRUE(stop.has_value()) << "the stop was not reported";
+    EXPECT_LT(stop->stopMs, 1100) << "interrupt() did not end the hold (hold " << stop->holdMs << " ms)";
+    std::fprintf(stderr, "[stream-stop] interrupted graceful stop: holdMs=%lld stopMs=%lld\n",
+                 static_cast<long long>(stop->holdMs), static_cast<long long>(stop->stopMs));
+    sender.reset();
+    endSink(sink);
   }
   fs::remove_all(work, missing);
 }

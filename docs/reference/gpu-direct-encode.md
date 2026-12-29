@@ -116,13 +116,19 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   remained timing-sensitive; the Windows bitstream writer now runs separately
   from the MFT event loop, with a queue bounded to 60 chunks / 2 MiB (plus one
   in-flight chunk). Queue overflow or a broken pipe fails the sender for supervisor
-  recovery. **A stream stop drains (#1707):** the encoder is joined, then the writer
-  finishes every unit already queued, each written whole, within 400 ms; only past
-  that is the write cancelled. Then FFmpeg gets EOF and flushes its muxer and
-  transport: 1 s for RTMP and HLS, 2.5 s for SRT after the hold, 500 ms when the
-  drain timed out (a wedged pipe, keeping the 2 s Stop contract). Only after that is
-  it ended. The wait runs on the destination's own writer (AsyncOutputSender), so it
-  holds no other output.
+  recovery. **The operator's Stop drains (#1707).** It is the one graceful stop.
+  The encoder is joined, then the writer finishes every unit already queued, each
+  written whole, within 400 ms; only past that is the write cancelled. Then FFmpeg
+  gets EOF and flushes its muxer and transport: 1 s for RTMP and HLS, 2.5 s for SRT
+  after the hold. Every other stop is hard: a failure, a supervisor recovery or
+  restart, a settings change, a drain that timed out, or `interrupt()`. A hard
+  stop does not drain or hold, and FFmpeg gets the 500 ms grace before it is
+  ended, so a wedged child and an SRT listener's one caller slot are freed fast.
+  **The 2 s Stop contract has one exception:** a clean graceful SRT stop. It takes
+  the hold (receiver latency + 150 ms, capped at 2.5 s) plus up to 2.5 s for
+  FFmpeg's close, about 2.3 s at the default 120 ms latency. It runs on the
+  destination's own writer (AsyncOutputSender), so it holds no other output, and
+  `interrupt()` ends the hold at once.
   **A video PES declares its length when it fits (#1707).** The transport stream
   the sender writes into FFmpeg used open-ended video PES (length 0). FFmpeg's TS
   demuxer can only complete one of those when the next picture starts, so every
