@@ -134,6 +134,9 @@ class MediaCore {
  public:
   using SnapshotDeferrer = std::function<rpc::Json(std::unique_ptr<CoreStateCapture>, SnapshotProjection)>;
   void setSnapshotDeferrer(SnapshotDeferrer deferrer) { snapshotDeferrer_ = std::move(deferrer); }
+  // #1705: the request the command loop is about to apply (steady and UTC ms); the
+  // graphics layer keeps it with the exit a Hide starts (programExitTiming).
+  void noteRequestReceived(const graphics::GraphicsInstances::RequestStamp& stamp) { graphicsInstances_.setRequestStamp(stamp); }
   // Production startup only (main.cpp): the built-in style packs under
   // graphicsPacksDirectory() join the graphics catalog (slice 11).
   bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
@@ -1302,6 +1305,11 @@ class MediaCore {
   // Monotonic compositor animation clock (ms), advanced each render tick, that
   // drives overlay keyPhase progress deterministically.
   graphics::GraphicsInstances graphicsInstances_;
+  // #1705: Program frames the output worker took from the Program buffer, with the
+  // steady ms it took them (it runs without coreMutex); the render tick hands them to
+  // graphicsInstances_.noteDelivered under coreMutex.
+  std::mutex deliveredStampsMutex_;
+  std::deque<std::pair<int64_t, double>> deliveredStamps_;
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()

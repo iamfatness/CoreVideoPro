@@ -1785,6 +1785,7 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       if (fact.exiting && instance.program && instance.program->number == fact.revision && instance.exitStartFrame == 0 &&
           frame.frameNumber > 0) {
         instance.exitStartFrame = frame.frameNumber; changed = true;
+        if (instance.exitTiming.firstDrawRenderedMs == 0) instance.exitTiming.firstDrawRenderedMs = monotonicMs_();
       }
       continue;
     }
@@ -2349,6 +2350,13 @@ double GraphicsInstances::exitDurationMs(const Revision& revision) {
       (revision.exit.type != "none" ? revision.exit.durationMs : 0)) / revision.speed;
 }
 
+void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
+  if (frameNumber <= 0) return;
+  for (auto& [id, instance] : instances_)
+    if (instance.exitStartFrame == frameNumber && instance.exitTiming.firstDrawDeliveredMs == 0)
+      instance.exitTiming.firstDrawDeliveredMs = deliveredMs;
+}
+
 void GraphicsInstances::clearProgram(Instance& instance) {
   endProgramPresence(instance);
   instance.crawlBoundaryMs.reset();
@@ -2447,7 +2455,12 @@ void GraphicsInstances::startHide(Instance& instance) {
   // Only a hide that starts a NEW exit clears the start frame (set again by the first
   // frame drawn exiting, observe): an instance already exiting keeps its real start.
   const auto before = motionPhase(instance, now);
-  if (before != "exiting" && before != "hidden") instance.exitStartFrame = 0;
+  if (before != "exiting" && before != "hidden") {
+    instance.exitStartFrame = 0;
+    instance.exitTiming = {};
+    instance.exitTiming.request = requestStamp_;
+    instance.exitTiming.appliedMs = now;
+  }
   if (layered(*instance.program)) instance.layered.hide(now);
   else instance.timeline.hide(instance.program->exit.scaled(instance.program->speed), now);
 }
@@ -2795,6 +2808,15 @@ void GraphicsInstances::publish() {
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"programExitMs", instance.program ? exitDurationMs(*instance.program) : 0.},
       {"programExitStartFrame", instance.program ? double(instance.exitStartFrame) : 0.},
+      {"programExitTiming", instance.program && instance.exitTiming.appliedMs > 0 ? Json(Json::Object{
+          {"requestReceivedMs", instance.exitTiming.request.receivedMs},
+          {"requestReceivedUtcMs", instance.exitTiming.request.receivedUtcMs},
+          {"requestDequeuedMs", instance.exitTiming.request.dequeuedMs},
+          {"coreAcquiredMs", instance.exitTiming.request.coreAcquiredMs},
+          {"appliedMs", instance.exitTiming.appliedMs},
+          {"firstDrawFrame", double(instance.exitStartFrame)},
+          {"firstDrawRenderedMs", instance.exitTiming.firstDrawRenderedMs},
+          {"firstDrawDeliveredMs", instance.exitTiming.firstDrawDeliveredMs}}) : Json{}},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
       {"warning", instance.warning}, {"sourceId", instance.draft->sourceId},

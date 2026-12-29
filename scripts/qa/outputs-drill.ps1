@@ -287,6 +287,14 @@ function Invoke-DrillFtbStep([string]$Kind) {
         # The Program frame the core drew the title's exit from (programExitStartFrame): it is
         # published only while the exit runs, so it is caught here, before the title is gone.
         if ($title -and $title.PSObject.Properties['programExitStartFrame'] -and [double]$title.programExitStartFrame -gt 0) { $obs.exitStartFrame = [long]$title.programExitStartFrame }
+        # #1705: the core's latency trace of this Hide (kept from the last snapshot that has it:
+        # it clears with the Program revision when the exit ends).
+        if ($title -and $title.PSObject.Properties['programExitTiming'] -and $null -ne $title.programExitTiming) {
+          $t = $title.programExitTiming
+          $obs.exitTiming = [ordered]@{ requestReceivedMs = $t.requestReceivedMs; requestReceivedUtcMs = $t.requestReceivedUtcMs
+            requestDequeuedMs = $t.requestDequeuedMs; coreAcquiredMs = $t.coreAcquiredMs; appliedMs = $t.appliedMs
+            firstDrawFrame = $t.firstDrawFrame; firstDrawRenderedMs = $t.firstDrawRenderedMs; firstDrawDeliveredMs = $t.firstDrawDeliveredMs }
+        }
         if (-not $obs.ContainsKey('frameAfter')) { $obs.frameAfter = $frame }
         # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
         $left = @($s.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })

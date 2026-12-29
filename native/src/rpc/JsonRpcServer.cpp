@@ -1647,6 +1647,19 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
             engineGate.emplace("cmd.handle");
           }
           h0 = std::chrono::steady_clock::now();
+          {  // #1705: the request's own timing, for the latency trace of what it applies
+            const auto steadyMs = [](std::chrono::steady_clock::time_point at) {
+              return std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+            };
+            const double utcNowMs = std::chrono::duration<double, std::milli>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            graphics::GraphicsInstances::RequestStamp stamp;
+            stamp.receivedMs = steadyMs(enqueuedAt);
+            stamp.receivedUtcMs = utcNowMs - (steadyMs(h0) - stamp.receivedMs);
+            stamp.dequeuedMs = steadyMs(dequeuedAt);
+            stamp.coreAcquiredMs = steadyMs(coreAcquired);
+            mediaCore_.noteRequestReceived(stamp);
+          }
           mediaCore_.setSnapshotDeferrer([&](std::unique_ptr<core::CoreStateCapture> value, core::SnapshotProjection kind) {
             capture = std::move(value); projection = kind; return Json(nullptr);
           });
@@ -1655,6 +1668,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           catch (...) { engineSpineDeferral_ = nullptr; mediaCore_.setSnapshotDeferrer({}); throw; }
           engineSpineDeferral_ = nullptr;
           mediaCore_.setSnapshotDeferrer({});
+          mediaCore_.noteRequestReceived({});  // #1705: a later Hide the core starts itself carries no request
           h1 = std::chrono::steady_clock::now();
         }
         // #1048 C1: coreMutex is released here; the spine's engine half runs now.

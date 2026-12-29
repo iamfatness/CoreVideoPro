@@ -7265,6 +7265,11 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // Tiles wall advance; the next tick's plates fade from it.
   graphicsInstances_.observeTiles(renderPlan, &videoFrames);
   graphicsInstances_.observe(producedFrame);
+  {  // #1705: deliveries since the last tick (frame number, steady ms)
+    std::deque<std::pair<int64_t, double>> delivered;
+    { std::lock_guard<std::mutex> stampLock(deliveredStampsMutex_); delivered.swap(deliveredStamps_); }
+    for (const auto& [number, atMs] : delivered) graphicsInstances_.noteDelivered(number, atMs);
+  }
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {
     avSyncWhiteProducedFrames_.push_back(producedFrame.frameNumber);
@@ -9246,6 +9251,12 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   bool bufferedFrameAvailable = false;
   if (buffered) {
     bufferedFrameAvailable = modules_.compositor->takeDeliveredProgramFrame(frame, 20);
+    if (bufferedFrameAvailable && frame.frameNumber > 0) {  // #1705: when each frame left the buffer
+      const double nowMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+      std::lock_guard<std::mutex> stampLock(deliveredStampsMutex_);
+      deliveredStamps_.emplace_back(frame.frameNumber, nowMs);
+      while (deliveredStamps_.size() > 240) deliveredStamps_.pop_front();
+    }
     const auto config = std::atomic_load_explicit(
         &programOutputConfiguration_, std::memory_order_acquire);
     if (config) {

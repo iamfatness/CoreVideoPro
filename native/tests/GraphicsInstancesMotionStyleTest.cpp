@@ -428,6 +428,51 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
   EXPECT_EQ(9, rowFor(f.state, "lt")->getNumber("programExitStartFrame")) << "a Hide during the exit keeps its real start";
 }
 
+// #1705: a Hide's latency trace. The command loop's request stamp, the apply time, the
+// first exiting frame's render time and its Program-buffer delivery, on one clock.
+TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheHideLatencyTrace) {
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.create("lt", body)) << reason(f.state);
+  f.ready("lt");
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
+  f.composed("lt");
+  f.now = 10000;
+  f.state.observe(ProgramFrame{});
+  const auto shownRevision = uint64_t(rowFor(f.state, "lt")->getNumber("programRevision"));
+  EXPECT_TRUE(rowFor(f.state, "lt")->get("programExitTiming")->isNull()) << "no exit yet";
+  GraphicsInstances::RequestStamp stamp;
+  stamp.receivedMs = 9990; stamp.receivedUtcMs = 1.7e12; stamp.dequeuedMs = 9992; stamp.coreAcquiredMs = 9995;
+  f.state.setRequestStamp(stamp);
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "hide"}, {"expectedRevision", revisionOf(f.state, "lt")}})))
+      << reason(f.state);
+  f.state.setRequestStamp({});
+  const auto timing = [&] { return *rowFor(f.state, "lt")->get("programExitTiming"); };
+  EXPECT_EQ(9990, timing().getNumber("requestReceivedMs"));
+  EXPECT_EQ(1.7e12, timing().getNumber("requestReceivedUtcMs"));
+  EXPECT_EQ(9992, timing().getNumber("requestDequeuedMs"));
+  EXPECT_EQ(9995, timing().getNumber("coreAcquiredMs"));
+  EXPECT_EQ(10000, timing().getNumber("appliedMs"));
+  EXPECT_EQ(0, timing().getNumber("firstDrawRenderedMs"));
+  f.now = 10012;
+  ProgramFrame frame;
+  frame.frameNumber = 31;
+  corevideo::modules::GraphicsFrameFact fact;
+  fact.instanceId = "lt"; fact.revision = shownRevision; fact.state = "draw-submitted"; fact.exiting = true;
+  frame.graphicsFacts.push_back(fact);
+  f.state.observe(frame);
+  EXPECT_EQ(31, timing().getNumber("firstDrawFrame"));
+  EXPECT_EQ(10012, timing().getNumber("firstDrawRenderedMs"));
+  f.state.noteDelivered(30, 10040);  // an earlier frame: not this exit's
+  EXPECT_EQ(0, timing().getNumber("firstDrawDeliveredMs"));
+  f.state.noteDelivered(31, 10062);
+  EXPECT_EQ(10062, timing().getNumber("firstDrawDeliveredMs"));
+  f.state.noteDelivered(31, 10090);  // a repeat of the frame does not move it
+  EXPECT_EQ(10062, timing().getNumber("firstDrawDeliveredMs"));
+}
+
 TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   Fixture f;
   ASSERT_TRUE(f.load());
