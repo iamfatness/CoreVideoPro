@@ -159,6 +159,41 @@ a start whose set depth does not fit runs at the deepest depth that does, with a
 recording warning, and is refused only when none from 4 fits
 (`RecordingQueuePolicy::fittingDepth`, #1521).
 
+**ISO stall ride-through (#1658).** Under load an ISO writer's Media Foundation
+write blocked for about 500 ms (two ISOs' writes blocked 503 ms at the same
+instant) while the steady 10-frame queue covered 333 ms at 30 fps, and the ISO
+dropped frames. The #1656 startup pool covers stalls while a take starts; past
+its hold, every ISO's STEADY queue now holds `kIsoStallRideThroughMs` (1000 ms)
+of video at the take's frame rate (31 frames at 30 fps, 61 at 60), never fewer
+than the set depth. The Program queue keeps the set depth. To pay for it, the
+steady budget grows when ISOs are armed (`isoBudgetBytes`): an eighth of
+physical memory, between 512 MiB and 2 GiB (a take without ISOs keeps
+512 MiB). Eight 1080p Zoom ISOs at 30 fps project to about 0.97 GB, so a
+machine with 8 GB of memory or more rides through a full second. A smaller
+budget gets the deepest ISO queue it can pay for (never below the set depth),
+logged as `[recording] iso steady queue N frames (M ms ...)` and named in
+`recording.warning` when it is under the target. Each ISO's steady byte room is
+never below what its steady depth needs.
+
+The memory a take can retain, worst case, is therefore bounded by three
+separate ceilings: the **set-depth budget** (`RecordingQueuePolicy::budgetBytes`,
+512 MiB) that admits the operator's queue depth at Record; the **steady ISO
+budget** (`isoBudgetBytes`: an eighth of physical memory, 512 MiB to 2 GiB,
+only with ISOs armed) that pays for the 1 s ISO ride-through; and the **startup
+pool** (`startupBudgetBytes`, 1 GiB, #1656) shared by every file while a take
+starts. Worst-case retention for a take with ISOs is the steady ISO budget
+plus the startup pool (up to 2 GiB + 1 GiB on a 16 GiB machine). Each ISO close logs
+`video_depth` (the steady FIFO depth in force), `queue_high_water`,
+`high_water_bytes`, `byte_capacity` (its steady byte room) and
+`last_overflow`. Queue drops are logged for the first 5 per file and then every
+100th, each with its running number; the counters stay exact, and a file with
+more drops logs one `total drops=...` line when its writer exits, or when
+Stop abandons a wedged writer (whichever comes first; the `ABANDONED` line also
+carries `dropped_video` and `dropped_audio`). Every recording file's write-side
+calls are timed (`RecordingTimedByteStream`): a slow one logs
+`[recording-io]`, and a blocked `WriteSample` logs `[recording-writer] ...
+WriteSample blocked` with the file's slow-call count at that moment.
+
 ## Failure behavior
 
 | Condition | Recording result | Live result |

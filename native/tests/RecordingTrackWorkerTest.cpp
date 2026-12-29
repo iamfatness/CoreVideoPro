@@ -57,6 +57,53 @@ TEST(RecordingTrackWorker, OverflowIsBoundedAndCannotEraseAcceptedTailOrOtherMed
   EXPECT_EQ(worker.evidence().queuedVideo, 0u);
 }
 
+// #1658 review: drop logging is rate limited (first 5, then every 100th) and
+// the file's exact total is logged once, while the counters stay exact.
+TEST(RecordingTrackWorker, DropLogIsRateLimitedWithExactCountsAndOneTotalLine) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  RecordingTrackWorker worker([] {}, [] {}, 2, 2);
+  worker.post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  for (int i = 0; i < 2; ++i) ASSERT_TRUE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  constexpr int kDrops = 250;
+  for (int i = 0; i < kDrops; ++i) EXPECT_FALSE(worker.post(RecordingTrackWorker::Kind::Video, [] {}));
+  auto evidence = worker.evidence();
+  EXPECT_EQ(evidence.droppedVideo, static_cast<uint64_t>(kDrops));
+  EXPECT_EQ(evidence.dropLinesLogged, 5u + kDrops / 100) << "first 5, then the 100th and 200th";
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 0u) << "the total is logged when the file ends";
+  worker.close(); release.set_value(); worker.join();
+  evidence = worker.evidence();
+  EXPECT_EQ(evidence.droppedVideo, static_cast<uint64_t>(kDrops));
+  EXPECT_EQ(evidence.dropLinesLogged, 7u);
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 1u);
+}
+
+// #1658 review: an abandoned writer never reaches its exit on time, so the
+// total is logged at abandonment, and a late exit does not print it again.
+TEST(RecordingTrackWorker, AbandonedWriterLogsItsDropTotalOnce) {
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  auto worker = std::make_unique<RecordingTrackWorker>([] {}, [] {}, 2, 2);
+  worker->post(RecordingTrackWorker::Kind::Video, [&] { entered.set_value(); gate.wait(); });
+  entered.get_future().wait();
+  for (int i = 0; i < 2; ++i) ASSERT_TRUE(worker->post(RecordingTrackWorker::Kind::Video, [] {}));
+  for (int i = 0; i < 106; ++i) EXPECT_FALSE(worker->post(RecordingTrackWorker::Kind::Video, [] {}));
+  worker->close();
+  EXPECT_FALSE(worker->joinFor(std::chrono::milliseconds(50)));
+  worker->abandon();
+  auto evidence = worker->evidence();
+  EXPECT_EQ(evidence.droppedVideo, 106u);
+  EXPECT_EQ(evidence.dropLinesLogged, 6u) << "first 5 and the 100th";
+  EXPECT_EQ(evidence.dropTotalLinesLogged, 1u) << "abandonment logs the total";
+  release.set_value();
+  for (int i = 0; i < 500 && !worker->exited(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  ASSERT_TRUE(worker->exited());
+  EXPECT_EQ(worker->evidence().dropTotalLinesLogged, 1u) << "a late exit must not print it twice";
+  worker.reset();
+}
+
 TEST(RecordingTrackWorker, WriteExceptionIsReportedAndFinalizationStillRuns) {
   bool finalized = false;
   RecordingTrackWorker worker([] {}, [&] { finalized = true; });
@@ -142,8 +189,19 @@ TEST(RecordingTrackWorker, OverflowEvictsOnlyThisFilesOldestPictureAndAudioIsSam
   EXPECT_EQ(written[0], 9); EXPECT_EQ(written[1], 2); EXPECT_EQ(written[2], 3);
 }
 
+namespace {
+// The retention budget follows physical memory (#1658); pin it per test.
+struct PhysicalMemoryForTest {
+  explicit PhysicalMemoryForTest(uint64_t gib) {
+    corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(gib << 30);
+  }
+  ~PhysicalMemoryForTest() { corevideo::modules::RecordingQueuePolicy::physicalMemoryOverrideForTesting().store(0); }
+};
+}  // namespace
+
 TEST(RecordingTrackWorker, DepthProjectionRefusesMemoryExpansionWithoutChangingLiveBuffer) {
   using corevideo::modules::RecordingQueuePolicy;
+  const PhysicalMemoryForTest fourGiB(4);  // the 512 MiB floor
   std::vector<std::string> sources;
   for (int i = 0; i < 8; ++i) sources.push_back("zoom:" + std::to_string(i));
   EXPECT_TRUE(RecordingQueuePolicy::accepts(10, 1920, 1080, true, sources));
@@ -153,6 +211,7 @@ TEST(RecordingTrackWorker, DepthProjectionRefusesMemoryExpansionWithoutChangingL
 }
 
 TEST(RecordingTrackWorker, BufferedFourKProgramFitsTheBudgetAsNv12NotAsBgra) {
+  const PhysicalMemoryForTest fourGiB(4);  // the 512 MiB floor
   // #1521: a 4K Program recording counted as BGRA (~33 MB a frame) projects past 512 MiB at the
   // default depth 10 and was refused at start. Muxed from the Program-size NV12 tap it fits.
   using corevideo::modules::RecordingQueuePolicy;
@@ -172,6 +231,40 @@ TEST(RecordingTrackWorker, BufferedFourKProgramFitsTheBudgetAsNv12NotAsBgra) {
   std::vector<corevideo::modules::RecordingQueueSource> unsizedQueue;
   for (const auto& id : unsized) unsizedQueue.push_back({id, 0, 0});
   EXPECT_EQ(RecordingQueuePolicy::fittingDepth(10, 3840, 2160, true, unsizedQueue), 0);
+}
+
+// #1658: an ISO writer's Media Foundation write blocked for 503 ms under load
+// while the 10-frame queue covered 333 ms, and the ISO dropped frames. Each ISO
+// queue now holds a full second of video, paid for by a budget that grows with
+// physical memory when ISOs are armed; a small machine gets the deepest queue
+// its budget allows (never below the set depth), and no ISOs keep 512 MiB.
+TEST(RecordingTrackWorker, IsoQueuesRideThroughASecondWithinAMemoryScaledBudget) {
+  using corevideo::modules::RecordingQueuePolicy;
+  std::vector<corevideo::modules::RecordingQueueSource> isos;
+  for (int i = 0; i < 8; ++i) isos.push_back({"zoom:" + std::to_string(i), 1920, 1080});
+  EXPECT_EQ(RecordingQueuePolicy::isoRideThroughDepth(30), 31);
+  EXPECT_EQ(RecordingQueuePolicy::isoRideThroughDepth(60), 61);
+  {
+    const PhysicalMemoryForTest thirtyTwoGiB(32);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 2048ull << 20);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(0), 512ull << 20) << "no ISOs: the budget is unchanged";
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30), 31);
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 60), 61);
+  }
+  {
+    const PhysicalMemoryForTest eightGiB(8);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 1024ull << 20);
+    EXPECT_EQ(RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30), 31);
+  }
+  {
+    const PhysicalMemoryForTest fourGiB(4);
+    EXPECT_EQ(RecordingQueuePolicy::isoBudgetBytes(8), 512ull << 20);
+    const int depth = RecordingQueuePolicy::isoQueueDepth(10, 1920, 1080, true, isos, 30);
+    EXPECT_GE(depth, 10) << "never below the set depth";
+    EXPECT_LT(depth, 31) << "the 512 MiB floor cannot pay for a full second at eight 1080p ISOs";
+    EXPECT_LE(RecordingQueuePolicy::projectedBytes(10, depth, 1920, 1080, true, isos), 512ull << 20);
+    EXPECT_GT(RecordingQueuePolicy::projectedBytes(10, depth + 1, 1920, 1080, true, isos), 512ull << 20);
+  }
 }
 
 TEST(RecordingTrackWorker, ExplicitAudioLossFillsSamplesWithoutFollowingCallbackJitter) {

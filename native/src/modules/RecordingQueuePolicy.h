@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -42,6 +44,67 @@ struct RecordingQueuePolicy {
   static constexpr int isoDispatchDepth = 4;  // each ISO
   static constexpr int minDepth = 4;
   static constexpr int maxDepth = 30;
+
+  // #1658: an ISO writer's Media Foundation write blocked ~500 ms under load
+  // (two ISOs at the same instant) after the take's startup, when the steady
+  // 10-frame queue covered 333 ms at 30 fps, and the ISO dropped frames. Each
+  // ISO's STEADY queue therefore holds kIsoStallRideThroughMs of video at the
+  // take's frame rate, never less than the set depth. It is paid for by a
+  // steady budget that grows with physical memory when ISOs are armed: an
+  // eighth of it, between 512 MiB and 2 GiB. (The startup pool, #1656, is
+  // unchanged.) A smaller budget gets the deepest ISO queue it can pay for.
+  static constexpr int kIsoStallRideThroughMs = 1000;
+  static constexpr int maxIsoDepth = 120;
+  static constexpr uint64_t maxIsoBudgetBytes = 2048ull * 1024 * 1024;
+
+  // Test seam: the physical memory the budget is computed from (0 = the machine's).
+  static std::atomic<uint64_t>& physicalMemoryOverrideForTesting() {
+    static std::atomic<uint64_t> bytes{0};
+    return bytes;
+  }
+  // RecordingQueuePolicy.cpp; 0 when it cannot be read (the budget then stays 512 MiB).
+  static uint64_t machinePhysicalMemoryBytes();
+  static uint64_t physicalMemoryBytes() {
+    if (const auto forced = physicalMemoryOverrideForTesting().load()) return forced;
+    return machinePhysicalMemoryBytes();
+  }
+  // The steady retention ceiling for a take: budgetBytes without ISOs; with
+  // ISOs, an eighth of physical memory, never below budgetBytes nor above 2 GiB.
+  static uint64_t isoBudgetBytes(size_t isoCount) {
+    if (isoCount == 0) return budgetBytes;
+    return std::clamp<uint64_t>(physicalMemoryBytes() / 8, budgetBytes, maxIsoBudgetBytes);
+  }
+  // Frames an ISO queue must hold to ride through the stall at `fps`.
+  static int isoRideThroughDepth(int fps) {
+    const int rate = fps > 0 ? fps : 30;
+    return (rate * kIsoStallRideThroughMs + 999) / 1000 + 1;
+  }
+  // Projected retention with Program at `depth` and every ISO at `isoDepth`.
+  static uint64_t projectedBytes(int depth, int isoDepth, int width, int height, bool programNv12,
+                                 const std::vector<RecordingQueueSource>& sources) {
+    const uint64_t programPixels = static_cast<uint64_t>(width) * height;
+    const uint64_t program = programPixels * (programNv12 ? 3 : 8) / 2 + 320 * 180 * 4;
+    uint64_t isoFrame = 0;
+    for (const auto& source : sources) {
+      const uint64_t pixels = source.width > 0 && source.height > 0
+          ? static_cast<uint64_t>(source.width) * source.height : programPixels;
+      isoFrame += pixels * (source.id.rfind("zoom:", 0) == 0 ? 3 : 8) / 2;
+    }
+    const uint64_t audio = static_cast<uint64_t>(sources.size() + 1) * audioReserveSamples * 2 * sizeof(float) * 2;
+    return program * (depth + dispatchDepth + 1) + isoFrame * (isoDepth + isoDispatchDepth + 1) + audio;
+  }
+  // The steady ISO queue depth for a take admitted at `depth`: the stall
+  // ride-through at `fps`, reduced only as far as the ISO budget requires,
+  // never below `depth`.
+  static int isoQueueDepth(int depth, int width, int height, bool programNv12,
+                           const std::vector<RecordingQueueSource>& sources, int fps) {
+    if (sources.empty()) return depth;
+    const auto budget = isoBudgetBytes(sources.size());
+    const int target = (std::min)(maxIsoDepth, (std::max)(depth, isoRideThroughDepth(fps)));
+    for (int isoDepth = target; isoDepth > depth; --isoDepth)
+      if (projectedBytes(depth, isoDepth, width, height, programNv12, sources) <= budget) return isoDepth;
+    return depth;
+  }
 
   static bool accepts(int depth, int width, int height, bool programNv12, const std::vector<RecordingQueueSource>& sources) {
     if (depth < minDepth || depth > maxDepth || width <= 0 || height <= 0 || width > 8192 || height > 8192 ||

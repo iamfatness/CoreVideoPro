@@ -14,6 +14,7 @@
 #include "modules/RecordingPtsClock.h"
 #include "modules/RecordingProgramContinuity.h"
 #include "modules/RecordingTrackWorker.h"
+#include "modules/RecordingTimedByteStream.h"
 #include "modules/RecordingCloseBounds.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "modules/RecordingAudioContinuity.h"
@@ -267,6 +268,7 @@ class Mp4Writer {
     mediaSink_.Reset();
     if (byteStream_) (void)byteStream_->Close();
     byteStream_.Reset();
+    timedStream_ = nullptr;
     encoderPath_.clear();
     videoOutputType_.Reset();
     videoInputType_.Reset();
@@ -772,7 +774,18 @@ class Mp4Writer {
     sample->SetSampleTime(muxPts100ns);
     sample->SetSampleDuration(duration100ns);
 
+    const auto audioWriteBegin = std::chrono::steady_clock::now();
     result = writeAudioSample(sample.Get());
+    if (const auto audioWriteMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - audioWriteBegin).count();
+        audioWriteMs >= 250 && slowVideoWritesLogged_ < 5) {
+      ++slowVideoWritesLogged_;
+      ::corevideo::core::nativeLogf("[recording-writer] audio WriteSample blocked %lld ms file=%s packet=%lld "
+          "file_slow_calls=%llu file_longest_ms=%llu\n", static_cast<long long>(audioWriteMs),
+          path_.filename().string().c_str(), static_cast<long long>(audioPacketCount_),
+          static_cast<unsigned long long>(timedStream_ ? timedStream_->slowCalls() : 0),
+          static_cast<unsigned long long>(timedStream_ ? timedStream_->longestMs() : 0));
+    }
     if (FAILED(result)) {
       // LOUD failure (rate-limited): a recording quietly muxing zero audio is
       // an alpha-blocking failure mode — log the first drop and every 250th
@@ -1019,6 +1032,7 @@ class Mp4Writer {
       progress_.fetch_add(1, std::memory_order_relaxed);
     }
     byteStream_.Reset();
+    timedStream_ = nullptr;
     videoOutputType_.Reset();
     videoInputType_.Reset();
     audioOutputType_.Reset();
@@ -1293,11 +1307,16 @@ class Mp4Writer {
       ++slowVideoWritesLogged_;
       MF_SINK_WRITER_STATISTICS stats{}; stats.cb = sizeof(stats);
       (void)sinkWriter_->GetStatistics(videoStreamIndex_, &stats);
+      // #1658: with the file's slow write-side calls at that moment, so a
+      // stall can be told apart: file I/O, or the encoder/sink path.
       ::corevideo::core::nativeLogf("[recording-writer] video WriteSample blocked %.0f ms file=%s frame=%lld "
-          "received=%llu encoded=%llu processed=%llu\n", us / 1000.0, path_.filename().string().c_str(),
+          "received=%llu encoded=%llu processed=%llu file_slow_calls=%llu file_longest_ms=%llu\n", us / 1000.0,
+          path_.filename().string().c_str(),
           static_cast<long long>(videoFrameCount_), static_cast<unsigned long long>(stats.qwNumSamplesReceived),
           static_cast<unsigned long long>(stats.qwNumSamplesEncoded),
-          static_cast<unsigned long long>(stats.qwNumSamplesProcessed));
+          static_cast<unsigned long long>(stats.qwNumSamplesProcessed),
+          static_cast<unsigned long long>(timedStream_ ? timedStream_->slowCalls() : 0),
+          static_cast<unsigned long long>(timedStream_ ? timedStream_->longestMs() : 0));
     }
     logWriterDiagnosticIfDue(end, "video");
     return result;
@@ -1391,12 +1410,16 @@ class Mp4Writer {
  private:
 
   HRESULT createFragmentedSink(std::string& errorOut) {
+    ComPtr<IMFByteStream> fileStream;
     HRESULT result = MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_DELETE_IF_EXIST,
-                                  MF_FILEFLAGS_NONE, path_.wstring().c_str(), &byteStream_);
+                                  MF_FILEFLAGS_NONE, path_.wstring().c_str(), &fileStream);
     if (FAILED(result)) {
       errorOut = "create fragmented MP4 byte stream: " + hresultString(result);
       return result;
     }
+    // #1658: every write the sink makes on this file is timed (slow ones logged).
+    timedStream_ = new RecordingTimedByteStream(fileStream, path_.filename().string());
+    byteStream_.Attach(timedStream_);
 
     result = MFCreateFMPEG4MediaSink(byteStream_.Get(), videoOutputType_.Get(),
                                      audioConfigured_ ? audioOutputType_.Get() : nullptr,
@@ -1486,6 +1509,7 @@ class Mp4Writer {
   ComPtr<IMFSinkWriter> sinkWriter_;
   ComPtr<IMFMediaSink> mediaSink_;
   ComPtr<IMFByteStream> byteStream_;
+  RecordingTimedByteStream* timedStream_ = nullptr;  // #1658: owned by byteStream_
   ComPtr<IMFMediaType> videoOutputType_;
   ComPtr<IMFMediaType> videoInputType_;
   ComPtr<IMFMediaType> audioOutputType_;
@@ -2771,12 +2795,34 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           ? RecordingQueuePolicy::fittingDepth(request_.writeQueueDepth, request_.width, request_.height, programNv12Tap, queueSources)
           : 0;
       if (fitted == 0) {
-        setRecordingFailure("Recording write queue refused", "projected raw frame retention exceeds 512 MiB or depth is outside 4–30");
+        setRecordingFailure("Recording write queue refused", "projected raw frame retention at the set depth exceeds the " +
+            std::to_string(RecordingQueuePolicy::budgetBytes / (1024 * 1024)) +
+            " MiB set-depth budget or depth is outside 4–30");
         return;
       }
       session_.recordingWarning = "Recording queue depth " + std::to_string(fitted) + " (set " +
-          std::to_string(request_.writeQueueDepth) + ") to stay within the 512 MiB recording memory budget.";
+          std::to_string(request_.writeQueueDepth) + ") to stay within the " +
+          std::to_string(RecordingQueuePolicy::budgetBytes / (1024 * 1024)) + " MiB set-depth recording memory budget.";
       request_.writeQueueDepth = fitted;
+    }
+    // #1658: every ISO's steady queue rides through a Media Foundation write
+    // stall (RecordingQueuePolicy::kIsoStallRideThroughMs), within a budget
+    // that grows with physical memory when ISOs are armed; said when short.
+    {
+      const int fps = request_.fps > 0 ? request_.fps : kDefaultFps;
+      isoQueueDepth_ = RecordingQueuePolicy::isoQueueDepth(request_.writeQueueDepth, request_.width, request_.height,
+                                                           programNv12Tap, queueSources, fps);
+      isoQueueBudgetBytes_ = RecordingQueuePolicy::isoBudgetBytes(queueSources.size());
+      if (!queueSources.empty()) {
+        const int heldMs = isoQueueDepth_ * 1000 / fps;
+        const auto budgetMiB = std::to_string(isoQueueBudgetBytes_ / (1024 * 1024));
+        ::corevideo::core::nativeLogf("[recording] iso steady queue %d frames (%d ms at %d fps; budget %s MiB)\n",
+                                      isoQueueDepth_, heldMs, fps, budgetMiB.c_str());
+        if (isoQueueDepth_ < RecordingQueuePolicy::isoRideThroughDepth(fps) && session_.recordingWarning.empty())
+          session_.recordingWarning = "ISO write queues hold " + std::to_string(heldMs) + " ms (target " +
+              std::to_string(RecordingQueuePolicy::kIsoStallRideThroughMs) + " ms) within the " + budgetMiB +
+              " MiB recording memory budget.";
+      }
     }
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                          std::chrono::system_clock::now().time_since_epoch())
@@ -3107,9 +3153,11 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
                                       entry.sourceId.c_str(), static_cast<long long>(teardownMs));
       if (entry.comInitialized) CoUninitialize();
     // File buffering is independent of the four-frame dispatch handoff.
-    }, isoRequest_->writeQueueDepth, RecordingQueuePolicy::audioPacketCapacity, 96, true,
-       RecordingQueuePolicy::steadyAudioSamples(isoRequest_->writeQueueDepth, isoRequest_->fps),
-       recordingQueueByteCapacity(entry.sourceId), RecordingQueuePolicy::audioReserveSamples,
+    // #1658: the steady queue rides through a write stall (isoQueueDepth_,
+    // set at arm time), not just the set depth, with byte room to match.
+    }, isoQueueDepth_, RecordingQueuePolicy::audioPacketCapacity, 96, true,
+       RecordingQueuePolicy::steadyAudioSamples(isoQueueDepth_, isoRequest_->fps),
+       isoSteadyByteCapacity(entry.sourceId), RecordingQueuePolicy::audioReserveSamples,
        RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->useStartupPool(startupPool_, RecordingQueuePolicy::startupBudgetBytes);
     entry.worker->setLabel(entry.sourceId);
@@ -3222,6 +3270,17 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         .count();
   }
 
+
+  // #1658: an ISO's steady byte room: its share of the ISO budget, and never
+  // less than its admitted steady depth needs.
+  size_t isoSteadyByteCapacity(const std::string& source) const {
+    const uint64_t pixels = static_cast<uint64_t>(activeRequest_.width) * activeRequest_.height;
+    const uint64_t frameBytes = pixels * (source.rfind("zoom:", 0) == 0 ? 3 : 8) / 2;
+    const uint64_t audioBytes = RecordingQueuePolicy::audioReserveSamples * 2 * sizeof(float);
+    const uint64_t needed = frameBytes * static_cast<uint64_t>(isoQueueDepth_) + audioBytes;
+    const uint64_t shared = recordingQueueByteCapacity(source, isoQueueBudgetBytes_);
+    return static_cast<size_t>((std::max)(shared, needed));
+  }
 
   size_t recordingQueueByteCapacity(const std::string& source,
                                     uint64_t budgetBytes = RecordingQueuePolicy::budgetBytes) const {
@@ -3557,12 +3616,14 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           const auto e = iso->worker->evidence();
           const bool ceiling = verdict == CloseVerdict::Ceiling;
           ::corevideo::core::nativeLogf("[iso-writer] ABANDONED source=%s name=%s: %s at %lldms after Stop "
-              "(discarded %llu queued items; video items completed=%llu). The recording lane continues; the file keeps "
+              "(discarded %llu queued items; video items completed=%llu; dropped_video=%llu dropped_audio=%llu). "
+              "The recording lane continues; the file keeps "
               "its completed fragments and finalizes late if the write ever returns (#1030)\n",
               iso->sourceId.c_str(), iso->displayName.c_str(),
               ceiling ? "still working when the close passed its finalize ceiling" : "no progress within the bound",
               sinceJoinBegin(), static_cast<unsigned long long>(e.abandonedItems),
-              static_cast<unsigned long long>(e.completedVideo));
+              static_cast<unsigned long long>(e.completedVideo),
+              static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.droppedAudio));
           const std::string warning = ceiling
               ? "ISO writer for " + iso->displayName + " was still working when the " +
                     std::to_string(trackFinalizeCeiling_.count() / 1000) + " s close limit passed; its " +
@@ -3579,15 +3640,15 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         ::corevideo::core::nativeLogf("[recording] close iso %s joined at %lldms (bound %lldms)\n",
             iso->sourceId.c_str(), sinceJoinBegin(), static_cast<long long>(trackJoinBound_.count()));
         const auto e = iso->worker->evidence();
-        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu startup_dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu queue_high_water=%zu high_water_bytes=%zu byte_capacity=%zu last_overflow=%s\n",
+        ::corevideo::core::nativeLogf("[iso-writer] source=%s planned_path=%s measured_path=%s accepted=%llu written=%lld dropped_video=%llu startup_dropped_video=%llu dropped_audio=%llu video_work_us=%llu audio_work_us=%llu max_work_us=%llu video_depth=%zu queue_high_water=%zu high_water_bytes=%zu byte_capacity=%zu last_overflow=%s\n",
             iso->sourceId.c_str(), isoEncoderPathId(iso->encoderPath),
             iso->opened && !iso->writer.encoderPath().empty() ? iso->writer.encoderPath().c_str() : "-",
             static_cast<unsigned long long>(e.acceptedVideo), static_cast<long long>(iso->videoFrameCount),
             static_cast<unsigned long long>(e.droppedVideo), static_cast<unsigned long long>(e.startupDroppedVideo),
             static_cast<unsigned long long>(e.droppedAudio),
             static_cast<unsigned long long>(e.videoWorkUs), static_cast<unsigned long long>(e.audioWorkUs),
-            static_cast<unsigned long long>(e.maximumWorkUs), e.queueHighWater, e.highWaterBytes,
-            recordingQueueByteCapacity(iso->sourceId), e.lastOverflowReason);
+            static_cast<unsigned long long>(e.maximumWorkUs), e.videoCapacity, e.queueHighWater, e.highWaterBytes,
+            isoSteadyByteCapacity(iso->sourceId), e.lastOverflowReason);
       } else finalizeIsoTrack(*iso);
       if (iso->failed && report.recordingError.empty()) report.recordingError = iso->warning;
       if (iso->audioLost && !iso->failed) {
@@ -3713,6 +3774,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   std::shared_ptr<std::atomic<uint64_t>> startupPool_ = std::make_shared<std::atomic<uint64_t>>(0);
   std::atomic<int64_t> latestIsoReadyAt_{0};
   size_t requiredIsoTracks_ = 0; // dispatcher-owned, constant through one take
+  int isoQueueDepth_ = 10;                // #1658: steady ISO video FIFO depth, set at arm time
+  uint64_t isoQueueBudgetBytes_ = RecordingQueuePolicy::budgetBytes;  // #1658
   std::unique_ptr<RecordingTrackWorker> programWorker_;
   bool programWorkerComInitialized_ = false;
   // #1030 bounded teardown. File-control lane only.

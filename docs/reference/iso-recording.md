@@ -89,12 +89,12 @@ Only that file's oldest queued video may be evicted at overflow. Stop closes the
 file gates, drains accepted media, and finalizes before publishing completion.
 
 `set-recording-targets.writeQueueDepth` is 4–30, defaults to ten, and applies on
-the next Record start. The 512 MiB projection prices the Program (NV12 when a tap
+the next Record start. The 512 MiB set-depth projection prices the Program (NV12 when a tap
 serves it, else BGRA) at its dispatch depth and each ISO at its own size (a Zoom
 camera's recording size; unknown sizes at the Program size) at the ISO dispatch
 depth. When the set depth does not fit, the recording starts at the deepest depth
 that does and says so in the recording warning ("Recording queue depth N (set M)
-to stay within the 512 MiB recording memory budget."); it is refused only when no
+to stay within the 512 MiB set-depth recording memory budget."); it is refused only when no
 depth from 4 fits (#1521; a 4K Program with eight 1080p Zoom ISOs runs at 8). WinUI persists it in the existing recording flyout.
 The live two/three-frame Program buffer and audio delay remain independent.
 Each real `recording.streams[].writeQueue` reports configured depth, backlog,
@@ -117,9 +117,13 @@ extended window is steady-state loss and fails the release gate
 (`iso-record-rules.mjs` excludes only startup drops); the larger queue never
 turns real loss into "startup" loss. The byte reservation still applies: at
 640x360 an ISO's byte capacity is about 128 frames, so the count limit (96)
-binds and the extension helps; at 1080p with eight ISOs and an NV12 Program it
-is about 13 frames, so a 0.7-1.7 s encoder stall at 30 fps (21-51 frames) can
-still overflow, and does so loudly. Each ISO close logs `queue_high_water`,
+binds and the extension helps. At 1080p with eight ISOs the steady byte room
+was about 13 frames at the fixed 512 MiB; since #1658 every ISO's steady queue
+holds a full second within a budget that grows with physical memory (see [the
+queue spec](recording-write-queue-spec.md)), and the #1656 startup pool covers
+the take's start. Worst-case retention is the steady ISO budget (an eighth of
+physical memory, 512 MiB to 2 GiB) plus the separate 1 GiB startup pool. A stall
+longer than that still overflows, loudly. Each ISO close logs `video_depth` (the steady depth in force), `queue_high_water`,
 `high_water_bytes`, `byte_capacity` and `last_overflow`. A blocked write logs
 `[recording-writer] video WriteSample blocked N ms` or `[iso-writer] ... video
 write took N ms` (first five per file).
