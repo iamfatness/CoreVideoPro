@@ -55,6 +55,8 @@ AsyncOutputSender::~AsyncOutputSender() {
 }
 
 namespace {
+// #1718: a worker call past this is named in the log.
+constexpr auto kSlowWorkerCall = std::chrono::milliseconds(1000);
 int64_t steadyNow100ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
@@ -372,6 +374,15 @@ OutputSenderSession AsyncOutputSender::session() const {
       worker.operationAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - state_->workerStarted).count();
       if (state_->inner) worker.stage = state_->inner->diagnosticStage();
+      // #1718: name a call that has run past 1 s while it is still running, with
+      // the stage it is in now (at its end the stage has moved on).
+      if (worker.operationAgeMs >= kSlowWorkerCall.count() && state_->slowCallLoggedSeq != state_->workerSeq) {
+        state_->slowCallLoggedSeq = state_->workerSeq;
+        ::corevideo::core::nativeLogf(
+            "[asyncOutput] SLOW worker call: destination=%s operation=%s stage=%s running=%lldms queued=%lld\n",
+            state_->label.c_str(), worker.operation.c_str(), worker.stage.empty() ? "-" : worker.stage.c_str(),
+            static_cast<long long>(worker.operationAgeMs), static_cast<long long>(worker.queuedItems));
+      }
     }
   }
   worker.droppedSyncs = static_cast<std::int64_t>(state_->dropped.load());
@@ -433,6 +444,16 @@ bool AsyncOutputSender::drainForTest(std::chrono::milliseconds timeout) {
 }
 
 void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
+  const auto operationName = [](Kind kind) {
+    switch (kind) {
+      case Kind::Sync: return "sync";
+      case Kind::Audio: return "audio";
+      case Kind::EncodedAudio: return "encoded-audio";
+      case Kind::Fail: return "fail";
+      case Kind::Recover: return "recover";
+    }
+    return "unknown";
+  };
   for (;;) {
     Item item;
     {
@@ -448,6 +469,7 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       state->workerBusy = true;
       state->workerKind = item.kind;
       state->workerStarted = std::chrono::steady_clock::now();
+      state->workerSeq = item.seq;
     }
 
     OutputSenderSession fresh;
@@ -502,6 +524,15 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       state->appliedSeq = item.seq;
       state->workerBusy = false;
       const auto appliedAt = std::chrono::steady_clock::now();
+      // #1718: every call over 1 s is named with its duration when it ends.
+      const auto tookMs =
+          std::chrono::duration_cast<std::chrono::milliseconds>(appliedAt - state->workerStarted).count();
+      if (tookMs >= kSlowWorkerCall.count()) {
+        ::corevideo::core::nativeLogf(
+            "[asyncOutput] SLOW worker call ended: destination=%s operation=%s took=%lldms stage-after=%s queued=%zu\n",
+            state->label.c_str(), operationName(item.kind), static_cast<long long>(tookMs),
+            state->inner ? state->inner->diagnosticStage() : "-", state->queue.size());
+      }
       if (item.kind == Kind::Sync) {
         state->rollRateWindowLocked(appliedAt);
         ++state->syncsAppliedInWindow;

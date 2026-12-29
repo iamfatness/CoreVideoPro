@@ -109,6 +109,11 @@ class AsyncOutputSender final : public IOutputSender {
     bool workerBusy = false;
     Kind workerKind = Kind::Sync;
     std::chrono::steady_clock::time_point workerStarted{};
+    // #1718: the worker call now running, and the last one named as slow, so a
+    // call over 1 s is logged once while it runs (with its live stage) and once
+    // when it ends (with its duration).
+    uint64_t workerSeq = 0;
+    uint64_t slowCallLoggedSeq = 0;
     std::mutex snapshotMutex;
     OutputSenderSession snapshot;
     std::unordered_map<std::string, uint64_t> recoveryBarriers;

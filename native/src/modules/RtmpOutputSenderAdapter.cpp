@@ -654,6 +654,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool acceptsSharedAac() const override { return true; }
 
   void submitEncodedAudio(const ProgramAacPacket& packet) override {
+    ActiveStageScope stageScope(activeStage_, "encoded-audio");
     if (!useSharedAac_ || !useGpuDirect_ || packet.adts.empty()) return;
     if (unifiedTsInput_) {
       enqueueTransportAudio(packet);
@@ -958,7 +959,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     //
     // Phase 4 O4c: the bitstream queue, its writer and this observation run on
     // every platform (they used to be Windows-only).
+    activeStage_.store("backpressure-observe", std::memory_order_relaxed);
     observeStreamBackpressure(elapsedMs);
+    activeStage_.store("picture-observe", std::memory_order_relaxed);
     observeEncodedPicture(*frame, elapsedMs);
 
     // Skip BEFORE ensureFfmpegProcess: that call pins FFmpeg's -s geometry from
@@ -1040,7 +1043,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (frame->deliverySequence > 0)
       slotClock_.observe(frame->frameNumber, frame->timelineTimestamp100ns, streamTickRate());
     const bool videoWriteOk =
-        useGpuDirect_ ? submitFrameToGpuEncoder(*frame) : writeFrameToFfmpeg(*frame);
+        useGpuDirect_ ? submitFrameToGpuEncoder(*frame) : (activeStage_.store("raw-write", std::memory_order_relaxed),
+                                                          writeFrameToFfmpeg(*frame));
     if (!videoWriteOk) {
       sender_.status = "failed";
       ++sender_.retryCount;
@@ -3375,6 +3379,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // (skippedProgramFrames). A buffer held repeat adds nothing to submit.
     if (frame.programBufferHeld) return true;
     if (!gpuEncoder_) return false;
+    // #1718: each encoder call here takes the shared pool's lock; name them.
+    activeStage_.store("gpu-healthy", std::memory_order_relaxed);
     if (!gpuEncoder_->healthy()) return false;
     if (frame.encoderSharedTexture.sharedHandleHex.empty() && frame.encoderSharedTexture.iosurfaceId == 0) {
       return true;
@@ -3390,7 +3396,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // #1684 / #538: the delivery deadline of a buffered frame; the encoder keeps
     // ONE grid for its session from it (shared by every destination).
     f.deliveryTimeline100ns = frame.deliverySequence > 0 ? frame.timelineTimestamp100ns : 0;
+    activeStage_.store("gpu-submit", std::memory_order_relaxed);
     const bool accepted = gpuEncoder_->submit(f);
+    activeStage_.store("gpu-anchor", std::memory_order_relaxed);
     // #1690 follow-up: the session's grid anchor, read here (sender thread, no
     // bitstream lock held) until the encoder has one; the sink thread reads only
     // the cached value.

@@ -807,7 +807,10 @@ function Get-DrillSampleRow {
     iso = @($s.recording.streams | ForEach-Object { [ordered]@{ kind = $_.kind; sourceId = $_.sourceId; framesWritten = $_.framesWritten; encoderPath = $_.encoderPath
         isoIndex = $_.isoIndex; videoWorkUs = $_.videoWorkUs; muxVideoFrameCount = $_.muxVideoFrameCount; droppedFrames = $_.droppedFrames } })
     senders = @($s.outputSenderSession.senders | ForEach-Object { [ordered]@{ destination = $_.destination; framesSent = $_.framesSent; programHeldFrames = $(if ($_.PSObject.Properties['programHeldFrames']) { $_.programHeldFrames } else { $null })
-        lastFrameNumber = $(if ($_.PSObject.Properties['lastFrameNumber']) { $_.lastFrameNumber } else { $null }); fps = $_.fps; retryCount = $_.retryCount; status = $_.status } })
+        lastFrameNumber = $(if ($_.PSObject.Properties['lastFrameNumber']) { $_.lastFrameNumber } else { $null }); fps = $_.fps; retryCount = $_.retryCount; status = $_.status
+        # #1718: which call this destination's worker is in, and for how long.
+        asyncWorker = $(if ($_.PSObject.Properties['asyncWorker'] -and $_.asyncWorker) { [ordered]@{ operation = $_.asyncWorker.operation; stage = $_.asyncWorker.stage
+          operationAgeMs = $_.asyncWorker.operationAgeMs; queuedItems = $_.asyncWorker.queuedItems; pendingAudioMs = $_.asyncWorker.pendingAudioMs; behind = $_.asyncWorker.behind } } else { $null }) } })
     senderWarnings = @($s.outputSenderSession.warnings)
     virtualCamera = $(if ($s.PSObject.Properties['virtualCamera']) { [ordered]@{ status = $s.virtualCamera.status; framesPublished = $s.virtualCamera.framesPublished } } else { $null })
     sources = $Sources; checks = $Checks
