@@ -53,6 +53,8 @@ class AsyncOutputSender final : public IOutputSender {
                                            const std::string& reason) override;
   OutputSenderSession session() const override;
   void interrupt(const std::string& destination) override;
+  // #1718: straight to the transport's counter, never through the writer thread.
+  [[nodiscard]] std::int64_t liveTransportProgressUnits(const std::string& destination) const override;
 
   [[nodiscard]] uint64_t droppedSyncs() const;
   [[nodiscard]] uint64_t droppedEncodedAudioPackets() const;

@@ -155,6 +155,7 @@ struct DestinationSupervisorReport {
   std::string reason;
   bool inProcessRisk = false;
   bool interruptible = false;
+  bool writerStalled = false;  // #1718
 };
 
 class SupervisedOutputSender final : public IOutputSender {
@@ -199,6 +200,8 @@ class SupervisedOutputSender final : public IOutputSender {
                                            const std::string& reason) override;
   OutputSenderSession session() const override;
   void interrupt(const std::string& destination) override;
+  // #1718: straight to the transport's counter, never through the writer thread.
+  [[nodiscard]] std::int64_t liveTransportProgressUnits(const std::string& destination) const override;
 
   // --- supervisor surface -------------------------------------------------
 
@@ -236,6 +239,8 @@ class SupervisedOutputSender final : public IOutputSender {
     std::string lastResultCode;
     std::string lastError;
     bool observedThisCycle = false;
+    bool writerStalled = false;        // #1718: stuck writer, delivering transport
+    bool writerStallReported = false;  // logged for this episode
   };
 
   Destination& destinationLocked(const std::string& name);

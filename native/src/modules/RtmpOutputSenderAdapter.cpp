@@ -1277,6 +1277,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 #endif
   }
 
+  std::int64_t liveTransportProgressUnits(const std::string& destination) const override {
+    if (destination != protocol_.destination) return -1;
+    return stdinBytesWritten_.load(std::memory_order_relaxed);  // every byte FFmpeg's stdin took
+  }
+
   const char* diagnosticStage() const override {
     return activeStage_.load(std::memory_order_relaxed);
   }

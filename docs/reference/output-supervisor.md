@@ -76,6 +76,31 @@ test TU compiled against the OLD struct. The symptom was NOT a link error — it
 someone else's code. **After changing a widely-included struct, rebuild with `--clean-first`
 before believing any crash you see.**
 
+## A stuck writer is not a dead stream (#1718)
+
+The 5 s stall rule judges `acceptedUnits`, which comes from the destination's
+snapshot. `AsyncOutputSender`'s writer thread publishes that snapshot, so a writer
+stuck in one call freezes it while the transport keeps delivering. The #1716
+drill had exactly that: the SRT receiver got every picture while the snapshot
+stood still for about 10 s. The supervisor restarted that working stream, and
+the reconnect failed, because an SRT listener takes one caller.
+
+Each cycle the supervisor now also reads `liveTransportProgressUnits()`, the
+bytes FFmpeg's stdin took, straight from the sender's atomics without the writer
+thread (`-1` for a sender that cannot say). If the snapshot is stale past 5 s
+but the transport grew within the last second, it is a stuck writer and nothing
+is restarted:
+
+- the decision is `writerStalled`, and `outputSupervisor.writerStalled` is set
+  in the snapshot;
+- the sender shows `status=warning`, `lastResultCode=writer-stalled`, and a
+  warning naming how long it has been stalled;
+- the log gets one line per episode: `[outputSupervisor] ... NOT restarting`.
+
+When the transport stops too, the ordinary rule applies and the destination is
+restarted. A stuck worker call over 1 s is named with its stage and duration by
+`AsyncOutputSender` (`[asyncOutput] SLOW worker call`).
+
 ## Behind (#1683)
 
 Each `AsyncOutputSender` worker counts the syncs submitted to it and the syncs it applied over

@@ -419,6 +419,12 @@ void AsyncOutputSender::interrupt(const std::string& destination) {
   }
 }
 
+// #1718: no queue, no worker: the inner sender answers from its own atomics, so a
+// worker stuck in a call cannot hide a transport that is still delivering.
+std::int64_t AsyncOutputSender::liveTransportProgressUnits(const std::string& destination) const {
+  return state_->inner ? state_->inner->liveTransportProgressUnits(destination) : -1;
+}
+
 uint64_t AsyncOutputSender::droppedSyncs() const { return state_->dropped.load(); }
 uint64_t AsyncOutputSender::droppedEncodedAudioPackets() const {
   return state_->droppedEncodedAudio.load();

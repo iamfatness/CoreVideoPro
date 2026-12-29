@@ -97,6 +97,14 @@ class FakeDestinationChild final : public IOutputSender {
     ++interrupts_;
     actionThread_ = std::this_thread::get_id();
   }
+  // #1718: the transport's own counter, outside the snapshot.
+  std::int64_t liveTransportProgressUnits(const std::string& destination) const override {
+    return destination == record_.destination ? liveTransport_.load() : -1;
+  }
+  void deliverOnTransport(int64_t bytes) {
+    std::int64_t expected = liveTransport_.load();
+    liveTransport_.store((expected < 0 ? 0 : expected) + bytes);
+  }
 
   // --- fault controls -----------------------------------------------------
   void produce(int64_t frames) {
@@ -166,6 +174,7 @@ class FakeDestinationChild final : public IOutputSender {
   }
 
  private:
+  std::atomic<std::int64_t> liveTransport_{-1};  // #1718
   OutputSenderSession sessionLocked() const {
     OutputSenderSession session;
     session.senders.push_back(record_);
@@ -1396,4 +1405,139 @@ TEST(RtmpOutputSender, AnArmedFloorYieldsToAnOperatorAndToNobodyElse) {
 #else
   EXPECT_TRUE(true) << "Needs the RTMP sender.";
 #endif
+}
+
+// #1718: the drill's incident. The destination's writer thread was stuck in one
+// call for ~10 s; its snapshot (acceptedUnits) froze while the transport kept
+// delivering every picture. The supervisor read the frozen snapshot as a dead
+// destination and restarted a working SRT stream, whose listener takes one caller.
+// With live transport progress the stuck writer is reported, not restarted.
+TEST(OutputDestinationSupervisorPolicy, AStuckWriterOnADeliveringTransportIsReportedNotRestarted) {
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  std::int64_t now = 0;
+  std::int64_t units = 0, transport = 0;
+  for (int tick = 0; tick < 40; ++tick) {  // 10 s live
+    now += 250;
+    units += 1000;
+    transport += 1000;
+    auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+    o.transportUnits = transport;
+    (void)policy.observe(o);
+  }
+  bool restarted = false, reported = false;
+  std::string reason;
+  for (int tick = 0; tick < 60; ++tick) {  // 15 s: snapshot frozen, transport delivering
+    now += 250;
+    transport += 1000;
+    auto o = activeObservation(now, units, "warning", "output-behind");
+    o.transportUnits = transport;
+    const auto decision = policy.observe(o);
+    restarted = restarted || decision.action == SupervisorAction::Restart;
+    if (decision.writerStalled) {
+      reported = true;
+      reason = decision.reason;
+    }
+  }
+  EXPECT_FALSE(restarted) << "a working stream was restarted because its writer was stuck";
+  EXPECT_FALSE(policy.faultPending());
+  EXPECT_TRUE(reported) << "a stuck writer must be reported";
+  EXPECT_NE(reason.find("writer stalled"), std::string::npos) << reason;
+}
+
+// #1718, the other way: snapshot AND transport both stopped is a dead destination;
+// the supervisor still restarts it, as before. So does an adapter that cannot
+// report transport progress (-1).
+TEST(OutputDestinationSupervisorPolicy, ADeadTransportIsStillRestartedWithOrWithoutLiveProgress) {
+  for (const bool liveProgressKnown : {true, false}) {
+    OutputDestinationSupervisorPolicy policy;
+    policy.onGenerationStarted(0);
+    std::int64_t now = 0, units = 0, transport = 0;
+    for (int tick = 0; tick < 40; ++tick) {
+      now += 250;
+      units += 1000;
+      transport += 1000;
+      auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+      o.transportUnits = liveProgressKnown ? transport : -1;
+      (void)policy.observe(o);
+    }
+    bool restarted = false, stalledReport = false;
+    for (int tick = 0; tick < 200 && !restarted; ++tick) {  // nothing moves
+      now += 250;
+      auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+      o.transportUnits = liveProgressKnown ? transport : -1;
+      const auto decision = policy.observe(o);
+      restarted = decision.action == SupervisorAction::Restart;
+      stalledReport = stalledReport || decision.writerStalled;
+    }
+    EXPECT_TRUE(restarted) << "a dead destination was not restarted (live progress known=" << liveProgressKnown << ")";
+    EXPECT_FALSE(stalledReport) << "a dead transport was reported as a stuck writer";
+  }
+}
+
+// #1718: a stall that turns into a dead transport (the transport stops too) is
+// restarted from then on; the stuck-writer report does not shield it.
+TEST(OutputDestinationSupervisorPolicy, AStuckWriterWhoseTransportThenStopsIsRestarted) {
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  std::int64_t now = 0, units = 0, transport = 0;
+  for (int tick = 0; tick < 40; ++tick) {
+    now += 250;
+    units += 1000;
+    transport += 1000;
+    auto o = activeObservation(now, units, "live", "encoder-input-accepted");
+    o.transportUnits = transport;
+    (void)policy.observe(o);
+  }
+  for (int tick = 0; tick < 32; ++tick) {  // 8 s stuck writer, transport delivering
+    now += 250;
+    transport += 1000;
+    auto o = activeObservation(now, units, "warning", "output-behind");
+    o.transportUnits = transport;
+    EXPECT_NE(policy.observe(o).action, SupervisorAction::Restart);
+  }
+  bool restarted = false;
+  for (int tick = 0; tick < 200 && !restarted; ++tick) {  // then the transport stops
+    now += 250;
+    auto o = activeObservation(now, units, "warning", "output-behind");
+    o.transportUnits = transport;
+    restarted = policy.observe(o).action == SupervisorAction::Restart;
+  }
+  EXPECT_TRUE(restarted) << "once the transport stopped too, the destination must be restarted";
+}
+
+// #1718, composed: the supervisor itself. The child's snapshot freezes (its
+// writer is stuck) while its transport keeps taking bytes: no restart, the
+// destination is reported as writer-stalled. When the transport stops too, the
+// supervisor restarts it as before.
+TEST(OutputDestinationSupervisor, AStuckWriterIsReportedWhileItsTransportDeliversAndRestartedWhenItStops) {
+  SupervisorFixture fixture("srt");
+  fixture.sender->sync({"srt"}, nullptr, 0);
+  for (int tick = 0; tick < 40; ++tick) {  // 10 s live
+    fixture.now += 250;
+    fixture.child->produce(15);
+    fixture.child->writeCompressedVideo(10000);
+    fixture.child->deliverOnTransport(10000);
+    fixture.sender->sync({"srt"}, nullptr, static_cast<double>(fixture.now));
+    fixture.sender->pumpForTest();
+  }
+  bool reported = false;
+  for (int tick = 0; tick < 60; ++tick) {  // 15 s: snapshot frozen, transport delivering
+    fixture.now += 250;
+    fixture.child->deliverOnTransport(10000);
+    fixture.sender->pumpForTest();
+    reported = reported || fixture.reportFor("srt").writerStalled;
+  }
+  EXPECT_EQ(fixture.child->supervisedRestarts(), 0) << "a working stream was restarted for a stuck writer";
+  EXPECT_TRUE(reported) << "the stuck writer was not reported";
+  const auto session = fixture.sender->session();
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.senders.front().lastResultCode, "writer-stalled");
+  EXPECT_NE(session.senders.front().warning.find("writer stalled"), std::string::npos);
+
+  for (int tick = 0; tick < 200 && fixture.child->supervisedRestarts() == 0; ++tick) {  // the transport stops
+    fixture.now += 250;
+    fixture.sender->pumpForTest();
+  }
+  EXPECT_GE(fixture.child->supervisedRestarts(), 1) << "a dead transport was not restarted";
 }

@@ -146,6 +146,11 @@ struct DestinationObservation {
   // Cumulative accepted video + audio units for the CURRENT generation. Only
   // this can establish health.
   std::int64_t acceptedUnits = 0;
+  // #1718: bytes the transport has taken, read LIVE from the adapter without its
+  // writer thread (-1: the adapter cannot say). The snapshot that carries
+  // acceptedUnits is published by that thread, so a writer stalled in one call
+  // freezes it while the transport keeps delivering.
+  std::int64_t transportUnits = -1;
   std::string status;             // adapter status: idle/starting/live/warning/failed/stopped
   std::string destinationHealth;  // adapter health: starting/ok/warning/failed/stopped
   std::string lastResultCode;
@@ -198,6 +203,11 @@ struct DestinationSupervisorDecision {
   bool healthy = false;
   DestinationFailureClass failureClass = DestinationFailureClass::None;
   std::string reason;
+  // #1718: the snapshot is stale past the restart bound but the transport is
+  // still delivering: the destination's writer thread is stuck in a call. Not a
+  // restart (that would end a working stream; an SRT listener takes one caller);
+  // the supervisor reports it loudly instead.
+  bool writerStalled = false;
 };
 
 class OutputDestinationSupervisorPolicy {
@@ -253,6 +263,8 @@ class OutputDestinationSupervisorPolicy {
     acceptedUnits_ = 0;
     everProduced_ = false;
     lastProgressMs_ = 0;
+    transportUnits_ = -1;
+    lastTransportProgressMs_ = -1;
     faultPending_ = false;
     gaveUpAnnounced_ = gaveUp_;
     standoffSinceMs_ = -1;
@@ -294,6 +306,14 @@ class OutputDestinationSupervisorPolicy {
         lastProgressMs_ = o.acceptedUnits > 0 ? o.nowMs : 0;
       }
     }
+
+    // #1718: live transport progress, independent of the snapshot.
+    if (o.transportUnits >= 0) {
+      if (transportUnits_ >= 0 && o.transportUnits > transportUnits_) lastTransportProgressMs_ = o.nowMs;
+      transportUnits_ = o.transportUnits;
+    }
+    const bool transportDelivering =
+        lastTransportProgressMs_ >= 0 && o.nowMs - lastTransportProgressMs_ <= kProgressStaleMs;
 
     const std::int64_t sinceProgressMs = progressAgeMs(o.nowMs);
     decision.healthy = everProduced_ && sinceProgressMs >= 0 && sinceProgressMs <= kProgressStaleMs;
@@ -383,6 +403,11 @@ class OutputDestinationSupervisorPolicy {
         faultReason = o.lastError.empty()
                           ? ("Destination reported a failure (" + o.lastResultCode + ").")
                           : o.lastError;
+      } else if (everProduced_ && sinceProgressMs > kStalledRestartMs && transportDelivering) {
+        // #1718: not a fault. The writer is stuck; the stream is not.
+        decision.writerStalled = true;
+        decision.reason = "Destination writer stalled for " + std::to_string(sinceProgressMs / 1000) +
+                          "s while the transport is still delivering; not restarting a working stream.";
       } else if (everProduced_ && sinceProgressMs > kStalledRestartMs) {
         faultReason = "Destination stopped accepting output for " +
                       std::to_string(sinceProgressMs / 1000) + "s without being asked to stop.";
@@ -457,6 +482,8 @@ class OutputDestinationSupervisorPolicy {
   bool everProduced_ = false;
   std::int64_t acceptedUnits_ = 0;
   std::int64_t lastProgressMs_ = 0;
+  std::int64_t transportUnits_ = -1;           // #1718: last live transport reading
+  std::int64_t lastTransportProgressMs_ = -1;  // when it last grew; -1: not seen growing
   std::int64_t generationStartedMs_ = 0;
   std::int64_t nextAttemptAtMs_ = 0;
   // When the current stand-off for a self-managed retry began; -1 when none.
