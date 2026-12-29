@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -11,8 +12,17 @@ class ProgramBlackout {
  public:
   bool enabled() const { return enabled_; }
   float opacity() const { return opacity_; }
+  // The first Program frame rendered after the last change (0 = none yet): the
+  // render tick reports each produced frame (noteRendered) and the first one after a
+  // set() that changed the state is recorded. The outputs drill anchors the FTB
+  // on/off edges here (programBlackoutChangeFrame).
+  int64_t changeFrame() const { return changeFrame_; }
+  void noteRendered(int64_t frameNumber) {
+    if (changePending_ && frameNumber > 0) { changeFrame_ = frameNumber; changePending_ = false; }
+  }
   void set(bool enabled, double durationMs = 300) {
     if (enabled == enabled_) return; // idempotent remote retries
+    changePending_ = true;
     enabled_ = enabled;
     start_ = opacity_;
     elapsed_ = 0;
@@ -41,6 +51,8 @@ class ProgramBlackout {
   }
  private:
   bool enabled_ = false;
+  bool changePending_ = false;
+  int64_t changeFrame_ = 0;
   float opacity_ = 0, start_ = 0;
   double elapsed_ = 0, duration_ = 300;
 };

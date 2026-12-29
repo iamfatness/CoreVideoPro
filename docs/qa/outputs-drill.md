@@ -434,6 +434,10 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - Show: the title's `firstDrawSubmittedFrame`;
 - FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
 - FTB off: the first snapshot with the fade back under way;
+- FTB on and off also record `changeFrame`, the core's `programBlackoutChangeFrame` (the first Program frame
+  rendered after the change). When present the edge sits exactly there and the fade is placed from it with the fixed
+  300 ms ramp: `frameBefore` comes from a published snapshot up to about 260 ms old (#1703 drill), so an edge there
+  sat up to 0.3 s early and FTB off read as black past its transition;
 - Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
   is the end of the exit. It also records the last snapshot with the title on air and not yet `exiting`
   (`lastOnAirFrame`, #1689): the exit starts after that frame. Before sending the Hide it records the title's

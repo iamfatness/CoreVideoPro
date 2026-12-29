@@ -983,6 +983,21 @@ Check 'GraphicsFtb Hide transition is sized from the title''s published exit (op
   $t = @((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).transitions)[-1]
   Assert ([Math]::Abs(($t.end - $t.start) - 0.5) -lt 1e-6) 'never shorter than the fixed cap'
 }
+Check 'GraphicsFtb FTB on/off edges sit on the core''s change frame (#1703 review)' {
+  # The drill read frame 2800 / 4600 before the requests from a stale snapshot; the core rendered the
+  # changes first on frames 2826 and 4627: the edges sit there, and nothing is a plan problem.
+  $a = New-FtbActions; $a.ftbOn.changeFrame = 2826; $a.ftbOff.changeFrame = 4627
+  $doc = New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox
+  $on = @($doc.edges | Where-Object { $_.kind -eq 'ftbOn' })[0].at; $off = @($doc.edges | Where-Object { $_.kind -eq 'ftbOff' })[0].at
+  Assert ([Math]::Abs($on - [Math]::Round(2825.5 / 60, 6)) -lt 1e-6) "ftbOn edge at the change frame: $on"
+  Assert ([Math]::Abs($off - [Math]::Round(4626.5 / 60, 6)) -lt 1e-6) "ftbOff edge at the change frame: $off"
+  $steady = @($doc.ftbSteady)[0]
+  Assert ([Math]::Abs($steady.start - [Math]::Round((2826 + 18 + 1 + 0.5) / 60 + 0.3, 6)) -lt 1e-6 -and [Math]::Abs($steady.end - $off) -lt 1e-6) "steady from black to the off edge: $($steady | ConvertTo-Json -Compress)"
+  Assert (@($doc.planProblems | Where-Object { $_ -match 'FTB' }).Count -eq 0) "no FTB plan problem: $(@($doc.planProblems) -join '; ')"
+  # A change frame at or before the request disagrees with the frame numbers: a plan problem.
+  $a = New-FtbActions; $a.ftbOff.changeFrame = 4500
+  Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'FTB off: change frame 4500 is not after') 'an off change before the request is refused'
+}
 Check 'GraphicsFtb plan problems hold the key, never PASS it' {
   $a = New-FtbActions; $a.hide.goneFrame = 6440
   Assert (@((New-DrillFtbIntervals -Actions $a -Fps 60 -Bounds $ftbBox).planProblems) -match 'exit may outlast') 'slow exit not reported'

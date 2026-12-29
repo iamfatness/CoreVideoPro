@@ -854,6 +854,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"onAirSceneId", onAirSceneId_},
       {"programBlackout", programBlackout_.enabled()},
       {"programBlackoutOpacity", programBlackout_.opacity()},
+      {"programBlackoutChangeFrame", static_cast<double>(programBlackout_.changeFrame())},
       {"commandProtocolFailures", stringArray(commandProtocolFailures_)},
       {"routeCount", routeCount_},
       {"overlayCount", overlayCount_},

@@ -7272,6 +7272,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   }
   advanceFramingGlides(static_cast<double>(frameIntervalMs));
   advanceTakeTransition(static_cast<double>(frameIntervalMs));
+  programBlackout_.noteRendered(producedFrame.frameNumber);  // the first frame after an FTB change
   programBlackout_.advance(static_cast<double>(frameIntervalMs));
   lastProducedFrameNumber_ = producedFrame.frameNumber;
   if (modules_.compositor->programBufferFrames() > 0) {

@@ -1699,8 +1699,18 @@ function New-DrillFtbIntervals {
         $blackHi = if ($null -eq $blackHi) { $estimate } else { [Math]::Min($blackHi, $estimate) }
       }
     }
+    if (& $has $on 'changeFrame') {
+      # #1703 review: anchored on the core: the fade starts on the first frame rendered after the
+      # change and is black by that frame plus the ramp. No snapshot bound, no slack.
+      if ([long]$on.changeFrame -le [long]$on.frameBefore) {
+        $problems.Add("FTB on: change frame $($on.changeFrame) is not after frame $($on.frameBefore) read before the request; the frame numbers disagree")
+      }
+      $startLo = [long]$on.changeFrame
+      $blackHi = [long]$on.changeFrame + $ramp + 1
+    }
     $onEdge = & $sec ($startLo - 0.5); & $edge $onEdge 'ftbOn'
-    if (-not (& $has $on 'oneFrame')) { $problems.Add('FTB on: programBlackoutOpacity never read 1, so no FTB-steady window starts') }
+    if (& $has $on 'changeFrame') { $steadyStart = [Math]::Round((& $sec ($blackHi + 0.5)) + 0.3, 6) }
+    elseif (-not (& $has $on 'oneFrame')) { $problems.Add('FTB on: programBlackoutOpacity never read 1, so no FTB-steady window starts') }
     else { $steadyStart = [Math]::Round((& $sec ([long]$on.oneFrame + $k + 0.5)) + 0.3, 6) }
     if ($null -ne $blackHi -and ($blackHi - 1) / $Fps -ge $onEdge + $cap) {
       $problems.Add("FTB on: the fade may outlast the $cap s key transition (it starts at frame >= $startLo and is black by frame <= $blackHi)")
@@ -1711,13 +1721,21 @@ function New-DrillFtbIntervals {
   $off = $Actions['ftbOff']
   if (-not (& $has $off 'frameBefore')) { $problems.Add('FTB off: not performed') }
   else {
-    $offEdge = & $sec ([long]$off.frameBefore + 0.5); & $edge $offEdge 'ftbOff'
+    $offEdge = & $sec ([long]$off.frameBefore + 0.5)
+    # #1703 review: the core's change frame is where the fade back starts.
+    if (& $has $off 'changeFrame') {
+      if ([long]$off.changeFrame -le [long]$off.frameBefore) {
+        $problems.Add("FTB off: change frame $($off.changeFrame) is not after frame $($off.frameBefore) read before the request; the frame numbers disagree")
+      } else { $offEdge = & $sec ([long]$off.changeFrame - 0.5) }
+    }
+    & $edge $offEdge 'ftbOff'
     if ($null -ne $steadyStart) {
       if ($offEdge -gt $steadyStart) { $ftbSteady.Add([ordered]@{ start = $steadyStart; end = $offEdge }) }
       else { $problems.Add("FTB off was sent before the FTB-steady window could start ($steadyStart s)") }
     }
     $onsetHi = $null
-    if ((& $has $off 'seenFrame') -and (& $has $off 'seenOpacity')) {
+    if (& $has $off 'changeFrame') { $onsetHi = [long]$off.changeFrame + 1 }
+    elseif ((& $has $off 'seenFrame') -and (& $has $off 'seenOpacity')) {
       $o = [double]$off.seenOpacity
       $onsetHi = [long]$off.seenFrame + $k
       if ($o -gt 0 -and $o -lt 1) { $onsetHi = [Math]::Min($onsetHi, [long]$off.seenFrame + $k - [long][Math]::Floor((1 - $o) * $ramp) + 1) }

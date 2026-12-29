@@ -226,13 +226,19 @@ function Wait-DrillUntil([int]$Seconds, [scriptblock]$Condition) {
 # it, then polls the snapshot every 20 ms (5 s at most) for what
 # New-DrillFtbIntervals needs; anything not seen stays absent, and the planner
 # turns that into a plan problem (NOT JUDGED), never a guess.
+# The snapshot's programBlackoutChangeFrame (the first Program frame rendered after the last FTB
+# change), or $null on a core that does not publish it.
+function Get-DrillBlackoutChangeFrame($Snapshot) {
+  if ($Snapshot -and $Snapshot.PSObject.Properties['programBlackoutChangeFrame']) { return [long]$Snapshot.programBlackoutChangeFrame }
+  return $null
+}
 function Invoke-DrillFtbStep([string]$Kind) {
   $before = (Get-DrillEnvelope).snapshot
   $obs = @{ utc = [DateTime]::UtcNow.ToString('o'); frameBefore = [long]$before.programFrame.frameNumber }
   switch ($Kind) {
     'show' { Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId) }
-    'ftbOn' { Invoke-DrillAction 'transport.ftb.set' @($true) }
-    'ftbOff' { Invoke-DrillAction 'transport.ftb.set' @($false) }
+    'ftbOn' { $changeBefore = Get-DrillBlackoutChangeFrame $before; Invoke-DrillAction 'transport.ftb.set' @($true) }
+    'ftbOff' { $changeBefore = Get-DrillBlackoutChangeFrame $before; Invoke-DrillAction 'transport.ftb.set' @($false) }
     'hide' {
       # A toggle on a row that is not on Program would SHOW it; refuse instead.
       $titleBefore = Get-DrillFtbInstance $before $script:DrillFtbTitleRowId
@@ -259,13 +265,18 @@ function Invoke-DrillFtbStep([string]$Kind) {
         if ($title -and [long]$title.firstDrawSubmittedFrame -gt 0) { $obs.firstDrawFrame = [long]$title.firstDrawSubmittedFrame; $done = $true }
       }
       'ftbOn' {
+        # #1703 review: the core says which Program frame first rendered the change.
+        $change = Get-DrillBlackoutChangeFrame $s
+        if ($null -ne $change -and $change -gt $changeBefore) { $obs.changeFrame = $change }
         if ($s.programBlackout -eq $true) {
           if (-not $obs.ContainsKey('seenFrame') -and $opacity -gt 0) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity }
           if ($opacity -ge 1) { $obs.oneFrame = $frame; $done = $true }
         }
       }
       'ftbOff' {
-        if ($s.programBlackout -eq $false -and $opacity -lt 1) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
+        $change = Get-DrillBlackoutChangeFrame $s
+        if ($null -ne $change -and $change -gt $changeBefore) { $obs.changeFrame = $change }
+        if ($s.programBlackout -eq $false -and $opacity -lt 1 -and ($null -eq $change -or $obs.ContainsKey('changeFrame'))) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
       }
       'hide' {
         # #1689: the last snapshot frame with the title still on air and not exiting.

@@ -426,7 +426,9 @@ the exit transition's duration, 0 for `none` or with no Program revision.
 compositor drew it in its exit motion after a Hide or a suspension (the plan layer's
 `graphicsExiting`, carried on that frame's `draw-submitted` fact), 0 until then and after a new
 entrance. The outputs drill anchors the Hide key transition there and sizes it from
-`programExitMs`.
+`programExitMs`. Likewise the snapshot's `programBlackoutChangeFrame` is the first Program frame
+rendered after the last Fade to black change (`ProgramBlackout::noteRendered`; an idempotent
+repeat is no change); the drill anchors the FTB on and off edges there.
 
 Operation results include the correlated instance/current revision. Private edits
 retain their captured base revision; an external edit conflicts rather than being
