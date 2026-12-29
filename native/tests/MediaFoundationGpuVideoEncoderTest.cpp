@@ -830,9 +830,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
       std::istringstream lines(readText(sink.errorLog));
       std::string line, other;
       while (std::getline(lines, line)) {
-        if (!line.empty() && line.back() == '') line.pop_back();
-        if (!line.empty() && line.find("Error during demuxing: I/O error") == std::string::npos) other += line + "
-";
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line.find("Error during demuxing: I/O error") == std::string::npos) other += line + "\n";
       }
       EXPECT_EQ(other, "") << "run " << run << ": the receiver logged a fault";
     }
