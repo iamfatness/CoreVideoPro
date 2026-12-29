@@ -595,7 +595,7 @@ TEST(EncodedVideoTransportStream, PacketBoundariesPreservePayloadBytes) {
 
 // #1707: a video PES that fits declares its length (a demuxer hands the picture on
 // at its last byte, not at the next picture's start); a larger one stays open,
-// and endVideo() closes it with a bounded AUD-only PES one frame later.
+// and endVideo() closes it with a padding-stream PES that demuxers discard.
 TEST(EncodedVideoTransportStream, AVideoPesThatFitsDeclaresItsLength) {
   for (size_t size : {size_t{7}, size_t{65000}, size_t{65600}, size_t{300000}}) {
     EncodedVideoTransportStream stream;
@@ -615,12 +615,13 @@ TEST(EncodedVideoTransportStream, AVideoPesThatFitsDeclaresItsLength) {
 
     std::vector<uint8_t> end;
     ASSERT_TRUE(stream.endVideo(end));
+    ASSERT_EQ(end.size(), size_t{188});
+    EXPECT_EQ(end[1] & 0x40, 0x40) << "starts a PES on the video PID";
+    EXPECT_EQ(((end[1] & 0x1f) << 8) | end[2], 0x100);
     const auto endPes = videoPes(end);
-    ASSERT_GE(endPes.size(), size_t{14 + 7});
-    EXPECT_EQ(endPes[3], uint8_t{0xe0});
-    EXPECT_EQ((size_t{endPes[4]} << 8) | endPes[5], endPes.size() - 6);
-    EXPECT_EQ(pesPts(endPes), uint64_t{1500}) << "one frame after the last picture";
-    EXPECT_TRUE(std::equal(std::begin(aud), std::end(aud), endPes.begin() + 14)) << "an AUD, no picture";
+    ASSERT_EQ(endPes.size(), size_t{7});
+    EXPECT_EQ(endPes[3], uint8_t{0xbe}) << "a padding stream, not a picture";
+    EXPECT_EQ((size_t{endPes[4]} << 8) | endPes[5], size_t{1});
   }
 }
 

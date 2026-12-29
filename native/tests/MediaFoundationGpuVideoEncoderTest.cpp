@@ -922,8 +922,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     ::WaitForSingleObject(decode.process, 60000);
     ::CloseHandle(decode.process);
     EXPECT_EQ(readText(decodeLog), "") << "run " << run << ": a received frame does not decode";
-    // Pictures received: every video packet except an AUD alone (the stop's
-    // end-of-video marker, 7 bytes; the smallest picture here is ~48).
+    // Pictures received: video packets over 16 bytes (the smallest picture here
+    // is ~48; nothing smaller is a picture).
     const fs::path countLog = work / ("sizes-" + std::to_string(run) + ".txt");
     auto count = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams v:0 "
                                     "-show_entries packet=size -of csv=p=0 \"" + received.string() + "\"", countLog);
