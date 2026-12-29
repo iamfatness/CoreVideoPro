@@ -51,6 +51,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "programBlackoutChangeFrame": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "brandKit": {
       "typed": "include",
       "qualification": "include",
