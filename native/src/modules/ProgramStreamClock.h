@@ -321,7 +321,10 @@ class SessionGridShift {
     gridSession_.store(encoderKeepsGrid, std::memory_order_release);
     sessionAnchorK_.store(kNone, std::memory_order_release);
     latchedSlots_.store(kNone, std::memory_order_release);
+    announced_.store(false, std::memory_order_release);
   }
+  // Sink thread: true exactly once per run, for the one log line of the latch.
+  [[nodiscard]] bool takeAnnouncement() { return !announced_.exchange(true, std::memory_order_acq_rel); }
   [[nodiscard]] bool gridSession() const { return gridSession_.load(std::memory_order_acquire); }
   [[nodiscard]] bool needsSessionAnchor() const {
     return gridSession() && sessionAnchorK_.load(std::memory_order_acquire) == kNone;
@@ -347,6 +350,7 @@ class SessionGridShift {
   std::atomic<bool> gridSession_{false};
   std::atomic<int64_t> sessionAnchorK_{kNone};
   std::atomic<int64_t> latchedSlots_{kNone};
+  std::atomic<bool> announced_{false};
 };
 
 // The anchor's own K, from a stamped AAC packet (nullopt if unanchored).

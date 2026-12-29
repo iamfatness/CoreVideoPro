@@ -1918,15 +1918,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     transportAudioUnits_.store(0, std::memory_order_relaxed);
     transportAudioRefused_.store(0, std::memory_order_relaxed);
     transportAudioUnanchored_.store(0, std::memory_order_relaxed);
-    appliedSlots_ = 0;
+    appliedSlots_.store(0, std::memory_order_relaxed);
     // #1690 follow-up: a new stream run re-anchors. The previous run's audio
     // anchor and session latch must not carry over (a reused sender latched a
     // stale anchor across sessions). Read here, on the sender thread, never under
     // the bitstream lock (see SessionGridShift for the lock order).
     anchorK100ns_.store(kNoAnchorK, std::memory_order_release);
     sessionShift_.beginRun(gpuEncoder_ && gpuEncoder_->appliesGridSlotOffset());
-    sessionShiftLogged_ = false;
-    slotRegressionLogged_ = false;
+    slotRegressionLogged_.store(false, std::memory_order_relaxed);
     appliedSlotsPublished_.store(0, std::memory_order_relaxed);
     slotShiftCount_.store(0, std::memory_order_relaxed);
     ::corevideo::core::nativeLogf("[stream-clock] destination=%s mux-input=%s\n", protocol_.destination.c_str(),
@@ -2762,23 +2761,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const auto k = slotClock_.kFor(chunk.frameNumber);
     if (anchorK == kNoAnchorK || !k || !chunk.timingValid) return;
     const int64_t slots = slotsSinceAnchor(*k, anchorK, fps);
-    if (slots > appliedSlots_) {
+    int64_t applied = appliedSlots_.load(std::memory_order_relaxed);
+    if (slots > applied) {
       ::corevideo::core::nativeLogf("[stream-clock] destination=%s delivery grid moved %lld slot(s) at frame %lld; video PTS follows\n",
-                                   protocol_.destination.c_str(), static_cast<long long>(slots - appliedSlots_),
+                                   protocol_.destination.c_str(), static_cast<long long>(slots - applied),
                                    static_cast<long long>(chunk.frameNumber));
-      appliedSlots_ = slots;
+      applied = slots;
+      appliedSlots_.store(applied, std::memory_order_relaxed);
       slotShiftCount_.fetch_add(1, std::memory_order_relaxed);
-    } else if (slots < appliedSlots_ && !slotRegressionLogged_) {
-      slotRegressionLogged_ = true;
+    } else if (slots < applied && !slotRegressionLogged_.exchange(true, std::memory_order_relaxed)) {
       ::corevideo::core::nativeLogf("[stream-clock] destination=%s delivery grid moved back %lld slot(s); held (PTS stays monotonic)\n",
-                                   protocol_.destination.c_str(), static_cast<long long>(appliedSlots_ - slots));
+                                   protocol_.destination.c_str(), static_cast<long long>(applied - slots));
     }
-    if (appliedSlots_ == 0) return;
-    const int64_t shift = (chunk.frameNumber + appliedSlots_) * 10'000'000LL / fps -
+    if (applied == 0) return;
+    const int64_t shift = (chunk.frameNumber + applied) * 10'000'000LL / fps -
                           chunk.frameNumber * 10'000'000LL / fps;
     chunk.pts100ns += shift;
     chunk.dts100ns += shift;
-    appliedSlotsPublished_.store(appliedSlots_, std::memory_order_relaxed);
+    appliedSlotsPublished_.store(applied, std::memory_order_relaxed);
   }
 
   // Encoder sink thread, bitstream lock held: touches only sessionShift_ (atomics)
@@ -2787,11 +2787,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const int fps = streamTickRate();
     if (!chunk.timingValid) return;
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
-    const bool firstLatch = !sessionShiftLogged_;
     const auto slots = sessionShift_.shiftSlots(anchorK == kNoAnchorK ? SessionGridShift::kNone : anchorK, fps);
     if (!slots) return;
-    if (firstLatch) {
-      sessionShiftLogged_ = true;
+    if (sessionShift_.takeAnnouncement()) {
       appliedSlotsPublished_.store(*slots, std::memory_order_relaxed);
       ::corevideo::core::nativeLogf(
           "[stream-clock] destination=%s shares the encoder's session grid; constant offset %lld slot(s) to its audio anchor\n",
@@ -3943,11 +3941,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::deque<TransportAudio> transportAudioQueue_;
   bool unifiedTsInput_ = false;
   // #538 slot clock (see ProgramSlotClock). anchorK100ns_ is the session's
-  // audio-anchor K; appliedSlots_ is owned by the encoder sink thread.
+  // audio-anchor K; appliedSlots_ is advanced by the encoder sink thread and reset at run start.
   static constexpr int64_t kNoAnchorK = (std::numeric_limits<int64_t>::min)();
   ProgramSlotClock slotClock_;
   std::atomic<int64_t> anchorK100ns_{kNoAnchorK};
-  int64_t appliedSlots_ = 0;
+  // #1697 review: written at run start (sender thread) and by the sink thread
+  // (bitstream lock), so atomic.
+  std::atomic<int64_t> appliedSlots_{0};
   // #1684 / #538 + #1690 follow-up: this destination's constant offset to its
   // encoder's session grid (latched once per run). Lock order: pool lock ->
   // bitstreamQueueMutex_ may happen (an encoder can publish synchronously inside
@@ -3955,8 +3955,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // sink thread reads only sessionShift_'s atomics and the encoder is asked for its
   // grid on the sender thread (run start, after each submit).
   SessionGridShift sessionShift_;
-  bool sessionShiftLogged_ = false;  // sink thread; reset with the run
-  bool slotRegressionLogged_ = false;
+  std::atomic<bool> slotRegressionLogged_{false};  // sender thread resets, sink thread sets
   std::atomic<int64_t> appliedSlotsPublished_{0};
   std::atomic<int64_t> slotShiftCount_{0};
   std::string muxInputMode_;

@@ -67,7 +67,7 @@ failure, never "producing" / "healthy".
   **Lock order:** the shared encoder pool's lock may be held while a sink takes the sender's bitstream queue lock (an
   encoder can publish synchronously inside the pool's submit), so the bitstream lock is never held while taking the pool
   lock: the sink thread reads only `SessionGridShift`'s atomics, and the encoder is asked whether it keeps a grid (run
-  start) and for its anchor (after each submit) on the sender thread. Tests: `SessionGridShift.*`. Logged `[gpu-encode] session delivery grid moved +N slot(s) at frame F (offset now M); ...` and
+  start) and for its anchor (after a submit, only until it has one: `needsSessionAnchor`) on the sender thread. Tests: `SessionGridShift.*`. Logged `[gpu-encode] session delivery grid moved +N slot(s) at frame F (offset now M); ...` and
   `[gpu-encode] absorbed Program frame F`. Every other encoder (VideoToolbox) keeps the #538 PTS shift. Tests:
   `ProgramGridDecision.*` (forward then back: no gap, 1 repeat, 1 absorbed, offset 0; ten moves do not accumulate; a
   lasting move keeps its offset without a gap), `ProgramGridClock.*` (the session clock; two destinations, one joining

@@ -464,6 +464,11 @@ TEST(SessionGridShift, LatchesOncePerRunAndOnlyOnTheGridPath) {
   EXPECT_FALSE(shift.shiftSlots(corevideo::modules::SessionGridShift::kNone, 60).has_value()) << "no audio anchor yet";
   EXPECT_EQ(shift.shiftSlots(1000 + kSlot, 60), -1);  // this destination anchored one slot late
   EXPECT_EQ(shift.shiftSlots(1000 + 5 * kSlot, 60), -1) << "latched: a later anchor never re-times a running stream";
+  // One announcement per run (the latch's log line), again after a restart.
+  EXPECT_TRUE(shift.takeAnnouncement());
+  EXPECT_FALSE(shift.takeAnnouncement());
+  shift.beginRun(true);
+  EXPECT_TRUE(shift.takeAnnouncement());
 }
 
 // A stream stopped and restarted on the same sender: the constant is recomputed
