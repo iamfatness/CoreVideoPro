@@ -121,9 +121,12 @@ struct RtmpFfmpegArgsConfig {
   // pinned macOS patch). Upstream's muxer has neither, so false (the default,
   // and always on Windows) keeps today's argument string byte for byte.
   bool hlsTlsVerify = false;
-  // Real program audio over a second FFmpeg input. When `hasAudio` is false the
+  // Program audio over a second FFmpeg input. When `hasAudio` is false the
   // builder falls back to the silent `anullsrc` source so the FLV mux still
-  // carries a valid AAC track.
+  // carries a valid AAC track. The stream sender never asks for that fallback
+  // (#1708): with no Program audio it writes its own silence into a PCM input
+  // and sets `hasAudio`, because `anullsrc` never ends and FFmpeg then never
+  // reaches EOF to flush at a stop.
   bool hasAudio = false;
   bool audioBitstreamInput = false;  // shared AAC ADTS on the second pipe
   // #538 Slice 8: the shared AAC rides pipe:0's timestamped TS envelope with

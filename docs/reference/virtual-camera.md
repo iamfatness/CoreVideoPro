@@ -278,7 +278,8 @@ Pipeline: **core → cross-session shared memory → DLL → Frame Server → ap
   1. **A LAYOUT DECLARES AUDIO — the sender must NOT wait for PCM to learn it exists.**
      This is the one that cost a full debugging round. The FFmpeg arg list bakes in the
      audio input, so if the first `sync()` carries no PCM the process starts with
-     `anullsrc`; when audio then arrives it must RESTART — and **an SRT listener accepts
+     silence (`anullsrc` then; the sender's own silent PCM since #1708); when audio
+     then arrives it must RESTART — and **an SRT listener accepts
      ONE caller**, so the reconnect is refused (`Connection to srt://... failed: I/O
      error`) and the stream never recovers. It was intermittent because it depended on
      whether the first PCM beat the first sync. `sync()` now latches the layout from

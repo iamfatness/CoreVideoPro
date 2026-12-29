@@ -157,9 +157,19 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   - on a separate audio input (PCM, or shared AAC on its own pipe), the video
     input ends first, then silence is fed in real time over the hold before the
     audio input closes;
-  - on `anullsrc`, FFmpeg's own silence runs over the hold. That input never ends,
-    so FFmpeg is still ended at the deadline:
-    [#1708](https://github.com/iamfatness/CoreVideoPro/issues/1708).
+  - a silent stream (no Program audio) has the same separate PCM input (below), so
+    it stops the same way.
+  **A silent stream's audio is the sender's own silence (#1708).** With no
+  Program audio the sender used to give FFmpeg `-re -f lavfi -i anullsrc`. That
+  input never ends, so FFmpeg never reached EOF, never flushed, and was ended at
+  the deadline at every stop (`ENDED-BEFORE-FLUSH`). The sender now opens the
+  same PCM input as real audio (2 ch, 48 kHz f32le). It writes zeros there paced
+  by the wall clock from the first picture written (`writeSilentStreamAudio`, at
+  most 200 ms per call), and closes it at the stop. `muxInput` is `silent-pcm`,
+  and the send proof's `audioInput` says `silent-pcm`. On POSIX that pipe is
+  non-blocking, so an FFmpeg that stops reading drops silence and never stalls
+  `sync()`. The argument builder keeps its `anullsrc` fallback for a caller with
+  no audio input, but the stream sender no longer uses it.
   SRT URLs also carry `linger=1`. `transtype=live` otherwise sets linger 0, and the
   close dropped unsent data (231-232 of 240 frames without it, 240 of 240 with
   it). libsrt's close then waits the linger out, about 2 s. FFmpeg's SRT listener
