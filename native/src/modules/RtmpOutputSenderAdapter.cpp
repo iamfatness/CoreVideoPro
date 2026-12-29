@@ -3575,12 +3575,17 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 #endif
 
-  // #1707: a stop flushes before it closes. The bounds keep the 2 s Stop
-  // contract with a wedged pipe or an FFmpeg that ignores EOF (drain 400 ms,
-  // FFmpeg's flush and SRT linger until 1 s from the stop, then it is ended). A
-  // drain that timed out means the pipe is wedged: FFmpeg gets the old 500 ms.
+  // #1707: a stop flushes before it closes. Drain 400 ms; then FFmpeg flushes
+  // its muxer and closes the transport until the flush deadline, then it is
+  // ended. SRT's close waits out its linger whole (libsrt live mode: measured
+  // 2.0 s after EOF with linger=1, every frame delivered; linger 0 lost the last
+  // 8-9 frames), so SRT gets 2.5 s; RTMP and HLS 1 s. A drain that timed out
+  // means the pipe is wedged: FFmpeg gets the old 500 ms, keeping the 2 s Stop
+  // contract. The stop runs on this destination's own writer (AsyncOutputSender),
+  // so the wait holds no other output.
   static constexpr auto kStopDrainBudget = std::chrono::milliseconds(400);
   static constexpr auto kStopFlushDeadline = std::chrono::milliseconds(1000);
+  static constexpr auto kSrtStopFlushDeadline = std::chrono::milliseconds(2500);
   static constexpr auto kWedgedStopGrace = std::chrono::milliseconds(500);
 
   void stopFfmpegProcess() {
@@ -3598,7 +3603,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const auto encoderStopped = std::chrono::steady_clock::now();
     const auto flushDeadline = writer.drainTimedOut ? encoderStopped + kWedgedStopGrace
                                                     : (std::max)(encoderStopped + std::chrono::milliseconds(200),
-                                                                 stopStarted + kStopFlushDeadline);
+                                                                 stopStarted + (protocol_.isSrt ? kSrtStopFlushDeadline
+                                                                                                : kStopFlushDeadline));
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
 #if defined(_WIN32)
