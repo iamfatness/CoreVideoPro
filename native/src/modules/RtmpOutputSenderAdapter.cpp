@@ -2352,15 +2352,37 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
 #endif
     bitstreamWriterExited_.store(false);
+    bitstreamWriterDrain_.store(false);
     bitstreamWriterThread_ = std::thread([this] { bitstreamWriterLoop(); });
     ::corevideo::core::nativeLogf("[stream-join] destination=%s fresh-idr requested=%d\n",
                                  protocol_.destination.c_str(), requested ? 1 : 0);
   }
 
-  void stopGpuEncoder() {
+  // #1707: `drainBudget` > 0 is a graceful stop: the writer finishes every unit
+  // already queued (each written whole) and leaves on its own, within the
+  // budget; only past it is the write cancelled (counted in the last stop).
+  // 0 is the hard stop (a restart, a failure): cancel at once, as before.
+  struct WriterStop {
+    bool drainTimedOut = false;
+    int64_t discarded = 0;
+  };
+  WriterStop stopGpuEncoder(std::chrono::milliseconds drainBudget = std::chrono::milliseconds(0)) {
+    WriterStop result;
     if (gpuEncoder_) {
       gpuEncoder_->stop();  // joins the encoder thread before we close FFmpeg's stdin
       gpuEncoder_.reset();
+    }
+    if (drainBudget.count() > 0 && bitstreamWriterThread_.joinable() && !bitstreamWriterExited_.load()) {
+      bitstreamWriterDrain_.store(true);
+      bitstreamQueueCv_.notify_all();
+      const auto deadline = std::chrono::steady_clock::now() + drainBudget;
+      while (!bitstreamWriterExited_.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      result.drainTimedOut = !bitstreamWriterExited_.load();
+    }
+    {
+      std::lock_guard<std::mutex> lock(bitstreamQueueMutex_);
+      result.discarded = static_cast<int64_t>(bitstreamQueue_.size());
     }
     bitstreamWriterStop_.store(true);
     bitstreamQueueCv_.notify_all();
@@ -2387,6 +2409,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     republishQueueTelemetryLocked();
     writeTraceNext_ = 0;
     lastWriteTraceLog_ = {};
+    bitstreamWriterDrain_.store(false);
+    return result;
   }
 
   // Caller must hold bitstreamQueueMutex_.
@@ -2871,10 +2895,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       {
         std::unique_lock<std::mutex> lock(bitstreamQueueMutex_);
         bitstreamQueueCv_.wait(lock, [&] {
-          return bitstreamWriterStop_.load() || !bitstreamQueue_.empty() ||
+          return bitstreamWriterStop_.load() || bitstreamWriterDrain_.load() || !bitstreamQueue_.empty() ||
                  (unified && transport.started() && !transportAudioQueue_.empty());
         });
         if (bitstreamWriterStop_.load()) break;
+        // #1707: a graceful stop drains: every queued unit is written WHOLE, then
+        // the writer leaves on its own, so FFmpeg's stdin never ends mid-frame.
+        if (bitstreamWriterDrain_.load() && bitstreamQueue_.empty() &&
+            (!unified || !transport.started() || transportAudioQueue_.empty()))
+          break;
         if (unified && !transport.started()) {
           // Startup fence: the first decodable picture opens the stream and
           // audio stamped before it is dropped. Wait briefly for audio at or
@@ -2885,7 +2914,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                  transportAudioQueue_.front().pts100ns < head.metadata.pts100ns) {
             transportAudioQueue_.pop_front();
           }
-          if (transportAudioQueue_.empty() &&
+          if (transportAudioQueue_.empty() && !bitstreamWriterDrain_.load() &&
               std::chrono::steady_clock::now() - head.enqueuedAt < std::chrono::milliseconds(250)) {
             bitstreamQueueCv_.wait_for(lock, std::chrono::milliseconds(5));
             continue;
@@ -3546,12 +3575,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 #endif
 
+  // #1707: a stop flushes before it closes. The bounds keep the 2 s Stop
+  // contract with a wedged pipe or an FFmpeg that ignores EOF (drain 400 ms,
+  // FFmpeg's flush and SRT linger until 1.2 s from the stop, then it is ended).
+  static constexpr auto kStopDrainBudget = std::chrono::milliseconds(400);
+  static constexpr auto kStopFlushDeadline = std::chrono::milliseconds(1200);
+
   void stopFfmpegProcess() {
     audioStartupPacketsToDrop_ = 3;
     const auto stopStarted = std::chrono::steady_clock::now();
+    const bool wasRunning = ffmpegRunning_;
+    const bool gpuRun = activeUseGpuDirect_;
     // Stop the GPU encoder FIRST: its sink writes FFmpeg's stdin on the encoder
     // thread, so joining it here guarantees no write-after-close on the pipe.
-    stopGpuEncoder();
+    // #1707: then let the writer drain what is queued, each unit whole, so the
+    // last frame FFmpeg receives is a complete one (it was cancelled mid-write).
+    const auto writer = stopGpuEncoder(wasRunning ? kStopDrainBudget : std::chrono::milliseconds(0));
+    const int64_t unitsWritten = gpuRun ? muxVideoPackets_.load(std::memory_order_relaxed) : sender_.framesSent;
+    bool ffmpegTerminated = false;
     const auto encoderStopped = std::chrono::steady_clock::now();
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
@@ -3572,7 +3613,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ffmpegProcess_ = nullptr;
     }
     if (process) {
-      if (!retireFfmpegChild(process)) {
+      // #1707: stdin is closed: FFmpeg flushes its muxer and closes the transport
+      // (SRT waits for its unsent data: linger). Give it until the flush deadline.
+      const auto flushLeft = std::chrono::duration_cast<std::chrono::milliseconds>(
+          stopStarted + kStopFlushDeadline - std::chrono::steady_clock::now());
+      const DWORD graceful = ::WaitForSingleObject(
+          process, static_cast<DWORD>((std::max)(int64_t{50}, static_cast<int64_t>(flushLeft.count()))));
+      ffmpegTerminated = graceful != WAIT_OBJECT_0;
+      if (!retireFfmpegChild(process, 0)) {
         ::corevideo::core::nativeLogf("[%s] output FFmpeg child could not be confirmed stopped\n",
                                      protocol_.destination.c_str());
         ffmpegStopUnconfirmed_ = process;
@@ -3605,7 +3653,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // A WALL-CLOCK 500 ms, not 50 x usleep(10 ms): on a loaded machine each
       // sleep overshoots, and the count-based loop stretched this grace to 1.5-2 s
       // on CI runners (Stop measured 2.7 and 3.3 s against its 2 s contract).
-      const auto eofDeadline = encoderStopped + std::chrono::milliseconds(500);
+      // #1707: until the flush deadline (FFmpeg's mux flush and SRT linger).
+      const auto eofDeadline = (std::max)(encoderStopped + std::chrono::milliseconds(200), stopStarted + kStopFlushDeadline);
       for (;;) {
         const pid_t result = ::waitpid(stopping, &status, WNOHANG);
         if (result == stopping || result < 0) {
@@ -3619,6 +3668,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       if (!reaped) {
         // SIGTERM then SIGKILL to the PROCESS GROUP (guard + ffmpeg): killing
         // only the guard would orphan an ffmpeg that ignores SIGTERM.
+        ffmpegTerminated = true;
         posix_child::stopGroup(stopping, std::chrono::milliseconds(500), &status);
       }
       // The Stop contract is 2 s even with a wedged pipe; name where a slow one
@@ -3637,6 +3687,22 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
 #endif
     ffmpegRunning_ = false;
+    if (wasRunning) {
+      OutputSender::LastStop stop;
+      stop.videoUnitsWritten = unitsWritten;
+      stop.queuedChunksDiscarded = writer.discarded;
+      stop.drainTimedOut = writer.drainTimedOut;
+      stop.ffmpegTerminated = ffmpegTerminated;
+      stop.stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - stopStarted).count();
+      sender_.lastStop = stop;
+      // One line per stop; a stop that could not flush is loud.
+      ::corevideo::core::nativeLogf(
+          "[stream-stop] destination=%s videoUnitsWritten=%lld drained=%s discarded=%lld ffmpeg=%s stopMs=%lld\n",
+          protocol_.destination.c_str(), static_cast<long long>(stop.videoUnitsWritten),
+          stop.drainTimedOut ? "TIMED-OUT" : "yes", static_cast<long long>(stop.queuedChunksDiscarded),
+          stop.ffmpegTerminated ? "ENDED-BEFORE-FLUSH" : "flushed", static_cast<long long>(stop.stopMs));
+    }
   }
 
   void openSendProofIfNeeded() {
@@ -3968,6 +4034,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::atomic<bool> bitstreamWriterStop_{true};
   BitstreamFailureState bitstreamFailure_;
   std::atomic<bool> bitstreamWriterExited_{true};
+  std::atomic<bool> bitstreamWriterDrain_{false};  // #1707: graceful stop: finish the queue, then leave
   // Read by the submit path with NO lock (see bitstreamBufferedMs). Written only
   // under bitstreamQueueMutex_, where the queue is already being mutated.
   std::atomic<std::int64_t> bitstreamHeadEnqueuedNs_{0};  // 0 = empty

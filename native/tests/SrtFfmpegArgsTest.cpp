@@ -143,7 +143,7 @@ TEST(SrtIngestArgv, VideoOnlyIngestIsUnchangedWhenNoAudioSinkIsRequested) {
 TEST(SrtFfmpegArgs, BuildsCallerUrlWithLiveTranstypeAndDefaultLatency) {
   const auto result = buildSrtUrl(baseConfig());
   ASSERT_TRUE(result.valid) << result.error;
-  EXPECT_EQ(result.url, "srt://ingest.example.com:9000?mode=caller&transtype=live&latency=120000");
+  EXPECT_EQ(result.url, "srt://ingest.example.com:9000?mode=caller&transtype=live&latency=120000&linger=1");
 }
 
 // The UI carries latency in milliseconds but FFmpeg's libsrt option is in

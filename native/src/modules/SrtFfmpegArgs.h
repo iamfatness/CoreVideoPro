@@ -169,8 +169,13 @@ inline SrtEndpointResult buildSrtUrl(const SrtEndpointConfig& config) {
                             : (config.latencyMs > 0 ? config.latencyMs * 1000 : 120000);
 
   std::ostringstream url;
+  // #1707: transtype=live sets libsrt's linger to 0, so closing the socket at a
+  // stream stop dropped whatever was still in the send buffer - the receiver kept
+  // a partial last frame. linger=1 (seconds, FFmpeg's libsrt option) lets close
+  // wait for the unsent data to go out (normally one latency plus a round trip);
+  // the sender's stop bounds the wait and reports a child it had to end.
   url << "srt://" << urlHost << ":" << port << "?mode=" << mode << "&transtype=live"
-      << "&latency=" << latencyUs;
+      << "&latency=" << latencyUs << "&linger=1";
   if (!config.passphrase.empty()) {
     url << "&passphrase=" << percentEncodeSrtValue(config.passphrase);
     int keyLength = config.keyLength;

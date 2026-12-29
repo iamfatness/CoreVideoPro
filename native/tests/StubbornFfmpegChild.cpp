@@ -70,6 +70,20 @@ int main(int argc, char** argv) {
   }
   char marker[MAX_PATH]{};
   if (::GetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_PID_FILE", marker, MAX_PATH) > 0) writePidFile(marker);
+  // #1707: a COOPERATIVE transport stand-in: copies everything written to its
+  // stdin into a file and exits 0 at EOF, as FFmpeg does after flushing.
+  char capture[MAX_PATH]{};
+  if (::GetEnvironmentVariableA("COREVIDEO_TEST_FFMPEG_CAPTURE_STDIN", capture, MAX_PATH) > 0) {
+    std::ofstream out(capture, std::ios::binary | std::ios::trunc);
+    HANDLE in = ::GetStdHandle(STD_INPUT_HANDLE);
+    char buffer[65536];
+    DWORD got = 0;
+    while (::ReadFile(in, buffer, sizeof(buffer), &got, nullptr) && got > 0) {
+      out.write(buffer, static_cast<std::streamsize>(got));
+      out.flush();
+    }
+    return 0;
+  }
   ::Sleep(30000);
   return 0;
 }

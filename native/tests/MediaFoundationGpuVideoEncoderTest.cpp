@@ -703,6 +703,135 @@ TEST(MediaFoundationGpuVideoEncoder, ALiveCanvasChangeKeepsAContinuousFrameGridW
   EXPECT_LT(longestStepMs, 16.7) << "an input step held the encode thread for a frame or more";
 }
 
+// #1707 (the #1703 drill): a stream stop closed SRT before the last video frame
+// was out, so the receiver kept a partial last frame ("Error during demuxing: I/O
+// error"). Real compositor, real hardware encoder, real FFmpeg, a local SRT
+// listener writing what it receives: stop mid-stream several times, each at a
+// different point of the GOP. Every received file must decode with no error, and
+// the receiver must hold exactly the units the sender reports it wrote.
+namespace {
+struct SinkProcess {
+  HANDLE process = nullptr;
+  std::filesystem::path errorLog;
+};
+SinkProcess startProcessLogged(const std::string& commandLine, const std::filesystem::path& errorLog) {
+  SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+  HANDLE err = ::CreateFileW(errorLog.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdInput = nullptr;
+  startup.hStdOutput = err;
+  startup.hStdError = err;
+  PROCESS_INFORMATION info{};
+  std::string line = commandLine;
+  const BOOL ok = ::CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                   &startup, &info);
+  if (err != INVALID_HANDLE_VALUE) ::CloseHandle(err);
+  if (!ok) return {};
+  ::CloseHandle(info.hThread);
+  return {info.hProcess, errorLog};
+}
+std::string readText(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+}  // namespace
+
+TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = "C:\\ffmpeg\\bin";
+  std::error_code missing;
+  if (!fs::exists(ffmpegDir / "ffmpeg.exe", missing) || !fs::exists(ffmpegDir / "ffprobe.exe", missing)) {
+    std::fprintf(stderr, "MISSING_EVIDENCE: ffmpeg/ffprobe absent at C:\\ffmpeg\\bin; stream stop drain unverified\n");
+    return;
+  }
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  const fs::path work = fs::temp_directory_path() /
+                        ("corevideo-stream-stop-" + std::to_string(::GetCurrentProcessId()));
+  fs::create_directories(work, missing);
+  const auto start = std::chrono::steady_clock::now();
+  const auto plan = twoToneProgram(1280, 720);
+  // Stops at different points of a 2 s GOP (60 fps): early, mid-GOP, late.
+  const int stopsAfterFrames[] = {75, 140, 205};
+  int run = 0;
+  for (const int frames : stopsAfterFrames) {
+    ++run;
+    const int port = 39170 + run;
+    const fs::path received = work / ("received-" + std::to_string(run) + ".ts");
+    auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y -i "
+                                   "\"srt://127.0.0.1:" + std::to_string(port) + "?mode=listener&latency=120000\" "
+                                   "-map 0 -c copy -f mpegts \"" + received.string() + "\"",
+                                   work / ("sink-" + std::to_string(run) + ".log"));
+    ASSERT_NE(sink.process, nullptr) << "could not start the SRT listener";
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    auto sender = corevideo::modules::createFfmpegSrtOutputSender();
+    ASSERT_NE(sender, nullptr);
+    corevideo::modules::OutputDestinationSettings settings;
+    settings.id = "srt";
+    settings.label = "SRT";
+    settings.protocol = "srt";
+    settings.host = "127.0.0.1";
+    settings.port = port;
+    settings.mode = "caller";
+    settings.ffmpegBinDirectory = ffmpegDir.string();
+    settings.videoCodec = "hevc";
+    settings.width = 1280;
+    settings.height = 720;
+    settings.fps = 60;
+    double elapsedMs = 0;
+    auto next = std::chrono::steady_clock::now();
+    corevideo::modules::OutputSenderSession session;
+    for (int i = 0; i < frames + 120; ++i) {  // ~2 s to connect, then `frames` more
+      const auto frame = compositor->render(plan, {grayFrame("left", start.time_since_epoch().count() + i, 48),
+                                                   grayFrame("right", start.time_since_epoch().count() + i, 200)});
+      session = sender->sync({"srt"}, &frame, elapsedMs, {settings});
+      elapsedMs += 1000.0 / 60.0;
+      next += std::chrono::microseconds(16667);
+      std::this_thread::sleep_until(next);
+    }
+    session = sender->sync({}, nullptr, elapsedMs);  // Stop, mid-GOP
+    ASSERT_FALSE(session.senders.empty());
+    const auto stop = session.senders.front().lastStop;
+    ASSERT_TRUE(stop.has_value()) << "run " << run << ": the stop was not reported";
+    EXPECT_FALSE(stop->drainTimedOut) << "run " << run;
+    EXPECT_FALSE(stop->ffmpegTerminated) << "run " << run << ": FFmpeg was ended before it flushed";
+    EXPECT_EQ(stop->queuedChunksDiscarded, 0) << "run " << run;
+    sender.reset();
+    const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
+    if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
+    ::CloseHandle(sink.process);
+    EXPECT_EQ(sinkExit, WAIT_OBJECT_0) << "run " << run << ": the listener never saw the stream end";
+    EXPECT_EQ(readText(sink.errorLog), "") << "run " << run << ": the receiver logged an error at the stop";
+
+    // Decodable to the last frame, and exactly the units the sender wrote.
+    const fs::path decodeLog = work / ("decode-" + std::to_string(run) + ".log");
+    auto decode = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -v error -i \"" +
+                                     received.string() + "\" -map 0:v:0 -f null -", decodeLog);
+    ASSERT_NE(decode.process, nullptr);
+    ::WaitForSingleObject(decode.process, 60000);
+    ::CloseHandle(decode.process);
+    EXPECT_EQ(readText(decodeLog), "") << "run " << run << ": a received frame does not decode";
+    const fs::path countLog = work / ("count-" + std::to_string(run) + ".txt");
+    auto count = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams v:0 "
+                                    "-count_packets -show_entries stream=nb_read_packets -of csv=p=0 \"" +
+                                    received.string() + "\"", countLog);
+    ASSERT_NE(count.process, nullptr);
+    ::WaitForSingleObject(count.process, 60000);
+    ::CloseHandle(count.process);
+    const long long receivedPackets = std::atoll(readText(countLog).c_str());
+    std::fprintf(stderr, "[stream-stop] run %d: stopped after %d frames, sender wrote %lld, receiver holds %lld, "
+                 "stop %lld ms\n", run, frames, static_cast<long long>(stop->videoUnitsWritten), receivedPackets,
+                 static_cast<long long>(stop->stopMs));
+    EXPECT_GT(receivedPackets, 0) << "run " << run;
+    EXPECT_EQ(receivedPackets, stop->videoUnitsWritten) << "run " << run << ": sent and received counts differ";
+  }
+  fs::remove_all(work, missing);
+}
+
 // A live canvas change while streaming: Program 1080p -> 4K, the stream stays 1080p,
 // keeps running, and carries Program after the change.
 TEST(MediaFoundationGpuVideoEncoder, AProgramStreamKeepsCarryingProgramThroughALiveCanvasChange) {
