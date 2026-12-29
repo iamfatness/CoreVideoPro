@@ -23,6 +23,8 @@ public sealed class ShellLatencyTrace
     private readonly DateTime _startUtc;
     private readonly object _lock = new();
     private readonly List<(string Name, long Ticks)> _marks = new();
+    // Set by End(): a task that outlives the press (a late send or mark) adds nothing, so no request id is re-registered.
+    private bool _ended;
 
     private ShellLatencyTrace(string action, long startTicks, DateTime startUtc)
     {
@@ -46,11 +48,12 @@ public sealed class ShellLatencyTrace
         return trace;
     }
 
-    /// <summary>Ends the trace in this flow and forgets its request ids.</summary>
+    /// <summary>Ends the trace in this flow and forgets its request ids. Later marks and sends are ignored.</summary>
     public void End()
     {
         lock (_lock)
         {
+            _ended = true;
             foreach (var (name, _) in _marks)
                 if (name.StartsWith("send:", StringComparison.Ordinal)) TracedRequests.TryRemove(name[5..], out _);
         }
@@ -60,21 +63,27 @@ public sealed class ShellLatencyTrace
     public void Mark(string name)
     {
         var now = Stopwatch.GetTimestamp();
-        lock (_lock) _marks.Add((name, now));
+        lock (_lock) { if (!_ended) _marks.Add((name, now)); }
     }
 
     /// <summary>A core request sent in this flow: its reply will be stamped by the reader.</summary>
     public void MarkSend(string requestId)
     {
-        TracedRequests[requestId] = this;
-        Mark("send:" + requestId);
+        var now = Stopwatch.GetTimestamp();
+        // Registered under the same lock End() forgets ids under, so a send racing End() never leaves an entry behind.
+        lock (_lock)
+        {
+            if (_ended) return;
+            TracedRequests[requestId] = this;
+            _marks.Add(("send:" + requestId, now));
+        }
     }
 
     /// <summary>Stdout reader: a traced request's reply line arrived / was parsed / resolved its waiter.</summary>
     public static void MarkReply(string requestId, string step, long ticks)
     {
         if (!TracedRequests.TryGetValue(requestId, out var trace)) return;
-        lock (trace._lock) trace._marks.Add(($"{step}:{requestId}", ticks));
+        lock (trace._lock) { if (!trace._ended) trace._marks.Add(($"{step}:{requestId}", ticks)); }
     }
 
     /// <summary>One log line: every mark in ms from the invoke's arrival, in order.</summary>
