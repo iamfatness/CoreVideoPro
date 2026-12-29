@@ -2352,9 +2352,12 @@ double GraphicsInstances::exitDurationMs(const Revision& revision) {
 
 void GraphicsInstances::noteDelivered(int64_t frameNumber, double deliveredMs) {
   if (frameNumber <= 0) return;
+  bool changed = false;
   for (auto& [id, instance] : instances_)
-    if (instance.exitStartFrame == frameNumber && instance.exitTiming.firstDrawDeliveredMs == 0)
-      instance.exitTiming.firstDrawDeliveredMs = deliveredMs;
+    if (instance.exitStartFrame == frameNumber && instance.exitTiming.firstDrawDeliveredMs == 0) {
+      instance.exitTiming.firstDrawDeliveredMs = deliveredMs; changed = true;
+    }
+  if (changed) publish();
 }
 
 void GraphicsInstances::clearProgram(Instance& instance) {
