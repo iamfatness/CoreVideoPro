@@ -11,6 +11,7 @@
 // from where the previous one ended (it never sends audio faster than real time).
 
 #include "modules/AsyncOutputSender.h"
+#include "modules/GraphicsKeyPixels.h"
 #include "modules/NdiSendApi.h"
 
 #include <gtest/gtest.h>
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -44,7 +46,7 @@ struct FakeNdi {
   Clock::time_point videoDue{}, audioDue{};
   std::atomic<bool> stallNextVideo{false};  // the injected stall: one slow video send
   std::chrono::milliseconds stall{65};
-  struct VideoSend { Clock::time_point at; int64_t timecode; };
+  struct VideoSend { Clock::time_point at; int64_t timecode; uintptr_t instance = 0; };
   struct AudioSend { Clock::time_point at; int64_t timecode; int samples; int rate; };
   std::vector<VideoSend> video;
   std::vector<AudioSend> audio;
@@ -58,10 +60,10 @@ NDIlib_send_instance_t fakeCreate(const NDIlib_send_create_t* create) {
   g_fake->clockVideo = create->clock_video;
   g_fake->clockAudio = create->clock_audio;
   ++g_fake->creates;
-  return reinterpret_cast<NDIlib_send_instance_t>(static_cast<uintptr_t>(1));
+  return reinterpret_cast<NDIlib_send_instance_t>(static_cast<uintptr_t>(g_fake->creates));
 }
 void fakeSendDestroy(NDIlib_send_instance_t) {}
-void fakeVideo(NDIlib_send_instance_t, const NDIlib_video_frame_v2_t* frame) {
+void fakeVideo(NDIlib_send_instance_t instance, const NDIlib_video_frame_v2_t* frame) {
   if (g_fake->stallNextVideo.exchange(false)) std::this_thread::sleep_for(g_fake->stall);
   bool clock = false;
   Clock::time_point due{};
@@ -76,8 +78,13 @@ void fakeVideo(NDIlib_send_instance_t, const NDIlib_video_frame_v2_t* frame) {
     }
   }
   if (clock) std::this_thread::sleep_until(due);
+  // libNDI synthesizes a timecode (INT64_MAX) from the moment it is sent, in UTC.
+  int64_t timecode = frame->timecode;
+  if (timecode == INT64_MAX)
+    timecode = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count() / 100;
   std::lock_guard<std::mutex> lock(g_fake->mutex);
-  g_fake->video.push_back({Clock::now(), frame->timecode});
+  g_fake->video.push_back({Clock::now(), timecode, reinterpret_cast<uintptr_t>(instance)});
 }
 void fakeAudio(NDIlib_send_instance_t, const NDIlib_audio_frame_v2_t* frame) {
   bool clock = false;
@@ -388,8 +395,14 @@ class RecordingSender final : public IOutputSender {
   std::mutex mutex;
   struct AudioCall { size_t interleaved; int channels; int rate; int64_t timeline100ns; };
   std::vector<AudioCall> audio;
-  OutputSenderSession sync(const std::vector<std::string>&, const ProgramFrame*, double,
-      const std::vector<OutputDestinationSettings>&, const std::vector<float>*, int, int) override {
+  struct SyncCall { int64_t frameNumber; std::vector<float> pcm; };
+  std::vector<SyncCall> syncCalls;  // every applied sync, with the Program audio it carried
+  OutputSenderSession sync(const std::vector<std::string>&, const ProgramFrame* frame, double,
+      const std::vector<OutputDestinationSettings>&, const std::vector<float>* pcm, int, int) override {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      syncCalls.push_back({frame ? frame->frameNumber : 0, pcm ? *pcm : std::vector<float>{}});
+    }
     if (syncs++ == 0 && firstSyncDelayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(firstSyncDelayMs.load()));
     while (holdSync) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return session();
@@ -500,4 +513,109 @@ TEST(AsyncOutputSenderBehind, BehindKeepsAStartingDestinationVisible) {
   const auto session = sender.session();
   EXPECT_EQ(session.senders[0].lastResultCode, "output-behind");
   EXPECT_EQ(session.senders[0].destinationHealth, "starting") << "the overlay hid the starting state";
+}
+
+// #1688 follow-up: beyond the pending bound the OLDEST sync is superseded and the
+// Program audio it carried moves to the NEXT pending sync, in order: no sample is
+// lost or reordered, and the supersede is counted.
+TEST(AsyncOutputSenderBehind, ASupersededSyncsAudioMovesToTheNextPendingFrame) {
+  auto inner = std::make_unique<RecordingSender>();
+  auto* raw = inner.get();
+  raw->holdSync = true;
+  AsyncOutputSender::Options options;
+  options.maxPendingSyncs = 3;
+  AsyncOutputSender sender(std::move(inner), options);
+  const auto syncFrame = [&](int64_t number) {
+    ProgramFrame frame; frame.frameNumber = number;
+    std::vector<float> pcm(static_cast<size_t>(480) * 2, static_cast<float>(number));  // 10 ms tagged by frame
+    sender.sync({"ndi"}, &frame, 0, {}, &pcm, 2, 48000);
+  };
+  syncFrame(1);  // the worker is held inside this sync
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  while (raw->syncs.load() == 0 && Clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(raw->syncs.load(), 1);
+  for (int64_t number = 2; number <= 6; ++number) syncFrame(number);  // 2 and 3 go beyond the bound of 3
+  EXPECT_EQ(sender.session().senders[0].asyncWorker->droppedSyncs, 2);
+  raw->holdSync = false;
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(5)));
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  ASSERT_EQ(raw->syncCalls.size(), 4u);
+  const std::vector<int64_t> frames{raw->syncCalls[0].frameNumber, raw->syncCalls[1].frameNumber,
+                                    raw->syncCalls[2].frameNumber, raw->syncCalls[3].frameNumber};
+  EXPECT_TRUE(frames == (std::vector<int64_t>{1, 4, 5, 6})) << "the pending frames are sent in order";
+  // Frame 4 carries 2's and 3's audio ahead of its own; every sample arrives once, in order.
+  std::vector<float> heard;
+  for (const auto& call : raw->syncCalls) heard.insert(heard.end(), call.pcm.begin(), call.pcm.end());
+  ASSERT_EQ(heard.size(), static_cast<size_t>(480) * 2 * 6);
+  for (size_t i = 0; i < heard.size(); ++i)
+    ASSERT_EQ(heard[i], static_cast<float>(1 + i / (480 * 2))) << "sample " << i;
+  EXPECT_EQ(raw->syncCalls[1].pcm.size(), static_cast<size_t>(480) * 2 * 3);
+}
+
+// #1688 follow-up: the NDI graphics key carries its Program frame's media-clock
+// timecode, exactly as the fill does. A synthesized (send-time) key timecode drifted
+// against the fill by up to the pending frames sent in a catch-up burst after a stall,
+// visible on a downstream keyer.
+TEST(NdiOutputSender, KeyAndFillTimecodesMatchFrameForFrameThroughAStall) {
+  if (!ndiOutputBuiltOrSkip("KeyAndFillTimecodesMatchFrameForFrameThroughAStall")) return;
+#if defined(_WIN32)
+  struct TimerResolution {
+    TimerResolution() { timeBeginPeriod(1); }
+    ~TimerResolution() { timeEndPeriod(1); }
+  } timerResolution;
+#endif
+  FakeNdi fake;
+  fake.stall = std::chrono::milliseconds(45);
+  g_fake = &fake;
+  const auto makeSender = [](bool key) {
+    AsyncOutputSender::Options options;
+    options.maxPendingSyncs = kNdiMaxPendingSyncs;  // as production wires both NDI senders
+    options.label = key ? kNdiGraphicsKeyDestination : "ndi";
+    return std::make_unique<AsyncOutputSender>(createNdiOutputSenderWithApiForTest(fakeApi(), key), options);
+  };
+  auto fill = makeSender(false);
+  auto key = makeSender(true);
+  std::vector<OutputDestinationSettings> settings(2);
+  settings[0].id = "ndi"; settings[0].protocol = "ndi"; settings[0].ndiName = "Fill"; settings[0].fps = 60;
+  settings[1].id = kNdiGraphicsKeyDestination; settings[1].protocol = "ndi"; settings[1].ndiName = "Key"; settings[1].fps = 60;
+  const std::vector<std::string> destinations{"ndi", kNdiGraphicsKeyDestination};
+  auto nv12 = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(64) * 36 * 3 / 2, 0x80);
+  auto bgra = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(64) * 36 * 4, 0x40);
+  const auto start = Clock::now();
+  constexpr int kFrames = 60;
+  for (int tick = 0; tick < kFrames; ++tick) {
+    const auto at = start + std::chrono::microseconds(16667) * tick;
+    std::this_thread::sleep_until(at);
+    if (tick == 20) fake.stallNextVideo = true;  // one slow send (45 ms, within the bound): a catch-up burst follows
+    ProgramFrame frame;
+    frame.frameNumber = tick + 1;
+    frame.width = 64; frame.height = 36;
+    frame.programNv12Shared = nv12; frame.programNv12Width = 64; frame.programNv12Height = 36;
+    frame.graphicsKeyBgraShared = bgra; frame.graphicsKeyWidth = 64; frame.graphicsKeyHeight = 36;
+    frame.graphicsKeyFrameNumber = tick + 1;
+    frame.timelineTimestamp100ns = steady100ns(at + kVideoClockOffset);
+    fill->sync(destinations, &frame, static_cast<double>(tick) * 16.667, settings);
+    key->sync(destinations, &frame, static_cast<double>(tick) * 16.667, settings);
+  }
+  ASSERT_TRUE(fill->drainForTest(std::chrono::seconds(5)));
+  ASSERT_TRUE(key->drainForTest(std::chrono::seconds(5)));
+  int64_t droppedFill = -1, droppedKey = -1;
+  for (const auto& s : fill->session().senders) if (s.asyncWorker) droppedFill = s.asyncWorker->droppedSyncs;
+  for (const auto& s : key->session().senders) if (s.asyncWorker) droppedKey = s.asyncWorker->droppedSyncs;
+  fill.reset();
+  key.reset();
+  EXPECT_EQ(droppedFill, 0) << "a stall within the bound is caught up frame-exact";
+  EXPECT_EQ(droppedKey, 0);
+  std::lock_guard<std::mutex> lock(fake.mutex);
+  EXPECT_EQ(fake.creates, 2);
+  std::map<uintptr_t, std::vector<int64_t>> timecodes;
+  for (const auto& v : fake.video) timecodes[v.instance].push_back(v.timecode);
+  ASSERT_EQ(timecodes.size(), 2u);
+  const auto& first = timecodes.begin()->second;
+  const auto& second = std::next(timecodes.begin())->second;
+  ASSERT_EQ(first.size(), static_cast<size_t>(kFrames));
+  ASSERT_EQ(second.size(), static_cast<size_t>(kFrames));
+  // The key's timecodes ARE the fill's, frame for frame, through the stall and its burst.
+  for (size_t i = 0; i < first.size(); ++i) EXPECT_EQ(first[i], second[i]) << "frame " << i;
+  g_fake = nullptr;
 }

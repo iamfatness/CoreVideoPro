@@ -1564,6 +1564,112 @@ TEST(D3D11Compositor, GraphicsKeyCarriesOnlyGraphicsWithStraightAlphaAndLeavesPr
   EXPECT_FALSE(rig.compositor->selectGraphicsKey(program.frameNumber, 0, after));
 }
 
+// Key and fill are one raster (#1688 follow-up). The NDI Program fill is the Program
+// scaled to 1920x1080; with the plan's key output size set to that, the key is
+// published at 1920x1080 from a 4K canvas, matched to the same Program frame, and
+// it IS the canvas-size key scaled by the fill's full-frame linear sample (at 2:1,
+// each key pixel is its 2x2 block's average). After a canvas change (1080p to 4K)
+// a frame at the new canvas carries the key at the fill's size, matched to it, with the
+// graphic in the same place.
+namespace {
+struct AlphaBox { int left = INT32_MAX, top = INT32_MAX, right = -1, bottom = -1; };
+AlphaBox alphaBox(const std::vector<uint8_t>& bgra, int width, int height) {
+  AlphaBox box;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      if (bgra[(static_cast<size_t>(y) * width + x) * 4 + 3] >= 128) {
+        box.left = (std::min)(box.left, x); box.top = (std::min)(box.top, y);
+        box.right = (std::max)(box.right, x); box.bottom = (std::max)(box.bottom, y);
+      }
+  return box;
+}
+}  // namespace
+
+TEST(D3D11Compositor, GraphicsKeyIsPublishedAtTheFillSizeAndFollowsACanvasChangeOnTheSameFrame) {
+  // A frozen graphics clock: the build-in has finished and nothing moves, so every
+  // frame compared below carries the same graphic (a live clock let the band's
+  // motion move its edge between the renders).
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  tick = 30000;  // ms: well past any build-in
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  const auto planAt = [&](int width, int height, int keyWidth, int keyHeight) {
+    auto value = fullRectParticipantPlan("graphics-key", "p-key", width, height);
+    rig.graphics.append(value, false);
+    value.graphicsKeyReadback = true;
+    value.graphicsKeyOutputWidth = keyWidth;
+    value.graphicsKeyOutputHeight = keyHeight;
+    return value;
+  };
+  constexpr int kFillW = corevideo::modules::kProgramNv12TapWidth;
+  constexpr int kFillH = corevideo::modules::kProgramNv12TapHeight;
+  corevideo::modules::ProgramFrame program;
+  corevideo::modules::GraphicsKeySelection key;
+
+  // 1080p canvas: the key is the fill's size with no scale.
+  ASSERT_TRUE(rig.keyed(planAt(1920, 1080, kFillW, kFillH), program, key));
+  ASSERT_EQ(kFillW, key.frame.width);
+  ASSERT_EQ(kFillH, key.frame.height);
+  EXPECT_EQ(program.frameNumber, key.frame.frameNumber);
+  const auto at1080 = alphaBox(*key.frame.bgra, kFillW, kFillH);
+  ASSERT_GE(at1080.right, 0) << "the graphic is in the key";
+
+  // The canvas changes to 4K. A live resize (#1612) keeps rendering at the old size
+  // until the new buffer is ready, and the key is scaled from whatever this tick
+  // composited, so key and fill switch on the same frame. Every frame across the
+  // change: the key is the fill's size and matched to its own Program frame.
+  for (int i = 0; i < 30; ++i) {
+    ASSERT_TRUE(rig.keyed(planAt(3840, 2160, kFillW, kFillH), program, key)) << "frame " << i;
+    ASSERT_EQ(kFillW, key.frame.width) << "frame " << i;
+    ASSERT_EQ(kFillH, key.frame.height) << "frame " << i;
+    EXPECT_EQ(program.frameNumber, key.frame.frameNumber) << "frame " << i;
+    EXPECT_TRUE(key.exact) << "frame " << i;
+  }
+  EXPECT_EQ(3840, program.width);
+  // Settled at 4K: the scaled key of one frame and the canvas-size key of the next.
+  corevideo::modules::GraphicsKeySelection full;
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, 0, 0), program, full));  // also waits out the resize
+  ASSERT_EQ(3840, full.frame.width);
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, 0, 0), program, full));
+  ASSERT_TRUE(rig.keyed(planAt(3840, 2160, kFillW, kFillH), program, key));
+  ASSERT_EQ(kFillW, key.frame.width);
+  const auto at4k = alphaBox(*key.frame.bgra, kFillW, kFillH);
+  const auto at4kFull = alphaBox(*full.frame.bgra, 3840, 2160);
+  std::printf("[graphics-key-test] graphic box at 1080p canvas %d,%d..%d,%d; 4K canvas scaled %d,%d..%d,%d; "
+              "4K canvas full %d,%d..%d,%d\n", at1080.left, at1080.top, at1080.right, at1080.bottom,
+              at4k.left, at4k.top, at4k.right, at4k.bottom, at4kFull.left, at4kFull.top, at4kFull.right, at4kFull.bottom);
+  // The scaled key puts the graphic where the same canvas's full-size key has it
+  // (halved), and where the 1080p canvas had it: the layout is relative to the
+  // canvas (measured 96,885..1247,1014 at 1080p; 192,1770..2495,2029 at 4K).
+  EXPECT_NEAR(at4kFull.left / 2, at4k.left, 2);
+  EXPECT_NEAR(at4kFull.top / 2, at4k.top, 2);
+  EXPECT_NEAR(at4kFull.right / 2, at4k.right, 2);
+  EXPECT_NEAR(at4kFull.bottom / 2, at4k.bottom, 2);
+  EXPECT_NEAR(at1080.left, at4k.left, 2);
+  EXPECT_NEAR(at1080.top, at4k.top, 2);
+  EXPECT_NEAR(at1080.right, at4k.right, 2);
+  EXPECT_NEAR(at1080.bottom, at4k.bottom, 2);
+  const auto scaledAlpha = *key.frame.bgra;
+
+  // The settled 4K canvas-size key, box-averaged 2:1, is the scaled key (same graphic, frozen clock).
+  size_t mismatches = 0;
+  for (int y = 0; y < kFillH; ++y) {
+    for (int x = 0; x < kFillW; ++x) {
+      int sum = 0;
+      for (int dy = 0; dy < 2; ++dy)
+        for (int dx = 0; dx < 2; ++dx)
+          sum += (*full.frame.bgra)[(static_cast<size_t>(2 * y + dy) * 3840 + 2 * x + dx) * 4 + 3];
+      const int scaled = scaledAlpha[(static_cast<size_t>(y) * kFillW + x) * 4 + 3];
+      if (std::abs(scaled - (sum + 2) / 4) > 2) ++mismatches;
+    }
+  }
+  std::printf("[graphics-key-test] fill-size key vs 2:1 box of the canvas key: %zu of %d alpha mismatches\n",
+              mismatches, kFillW * kFillH);
+  EXPECT_LE(mismatches, static_cast<size_t>(kFillW * kFillH / 1000));
+}
+
 // With nothing on Program but video, the key is entirely transparent while
 // Program still shows the video: no Program pixel can reach the key.
 TEST(D3D11Compositor, GraphicsKeyIsFullyTransparentWhenNoGraphicIsOnAir) {

@@ -216,8 +216,10 @@ inline void stampGraphicsKey(ProgramFrame& frame, const GraphicsKeySelection& se
     frame.graphicsKeyStale = false;
     return;
   }
-  const int width = selection.frame.width > 0 ? selection.frame.width : frame.width;
-  const int height = selection.frame.height > 0 ? selection.frame.height : frame.height;
+  // The stand-in is the fill's raster (the NDI Program tap), like every live key.
+  const bool fillSized = frame.programNv12Width > 0 && frame.programNv12Height > 0;
+  const int width = selection.frame.width > 0 ? selection.frame.width : fillSized ? frame.programNv12Width : frame.width;
+  const int height = selection.frame.height > 0 ? selection.frame.height : fillSized ? frame.programNv12Height : frame.height;
   const auto bytes = graphicsKeyFrameBytes(width, height);
   if (!transparentCache || transparentCache->size() != bytes) {
     try {
@@ -252,6 +254,14 @@ struct GraphicsKeySendVerdict {
   if (frame.graphicsKeyStale) {
     return {true, "warning", "key-stale",
             "NDI graphics key has no fresh graphics frame (over 250 ms); sending a transparent key."};
+  }
+  // Key and fill must be one raster for a downstream keyer to line them up.
+  if (frame.programNv12Width > 0 && frame.programNv12Height > 0 &&
+      (frame.graphicsKeyWidth != frame.programNv12Width || frame.graphicsKeyHeight != frame.programNv12Height)) {
+    return {true, "warning", "key-size-mismatch",
+            "NDI graphics key " + std::to_string(frame.graphicsKeyWidth) + "x" + std::to_string(frame.graphicsKeyHeight) +
+                " does not match NDI Program " + std::to_string(frame.programNv12Width) + "x" +
+                std::to_string(frame.programNv12Height) + "."};
   }
   return {true, "live", "ok", ""};
 }

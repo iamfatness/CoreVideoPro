@@ -7185,6 +7185,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // this reads false again, so an idle destination costs nothing.
   renderPlan.graphicsKeyReadback = std::find(outputDestinations_.begin(), outputDestinations_.end(),
       std::string(modules::kNdiGraphicsKeyDestination)) != outputDestinations_.end();
+  // Key and fill are one raster: the key is published at the NDI Program fill's size.
+  renderPlan.graphicsKeyOutputWidth = modules::kProgramNv12TapWidth;
+  renderPlan.graphicsKeyOutputHeight = modules::kProgramNv12TapHeight;
   // Studio key preview: only while the shell's lease is live (3 s past its last
   // renewal at most). The first tick it reads false the compositor retires the
   // preview target and exporter. Never a Program-targeted change.

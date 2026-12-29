@@ -723,11 +723,11 @@ class D3DProgramBuffer {
     // Same 1080p GPU NV12 tap as the existing output path; Program export keeps
     // its native resolution, and GPU sampling scales only the output tap.
     for (int i = 0; i < diagnostics_.capacity; ++i) {
-      if (!initializationStep("nv12-y-staging", make(1920, 1080, DXGI_FORMAT_R8_UNORM, true, slots_[i]->yRead), i) ||
-          !initializationStep("nv12-uv-staging", make(960, 540, DXGI_FORMAT_R8G8_UNORM, true, slots_[i]->uvRead), i)) return false;
+      if (!initializationStep("nv12-y-staging", make(kProgramNv12TapWidth, kProgramNv12TapHeight, DXGI_FORMAT_R8_UNORM, true, slots_[i]->yRead), i) ||
+          !initializationStep("nv12-uv-staging", make(kProgramNv12TapWidth / 2, kProgramNv12TapHeight / 2, DXGI_FORMAT_R8G8_UNORM, true, slots_[i]->uvRead), i)) return false;
     }
-    return initializationStep("nv12-y-texture", make(1920, 1080, DXGI_FORMAT_R8_UNORM, false, y_)) &&
-        initializationStep("nv12-uv-texture", make(960, 540, DXGI_FORMAT_R8G8_UNORM, false, uv_)) &&
+    return initializationStep("nv12-y-texture", make(kProgramNv12TapWidth, kProgramNv12TapHeight, DXGI_FORMAT_R8_UNORM, false, y_)) &&
+        initializationStep("nv12-uv-texture", make(kProgramNv12TapWidth / 2, kProgramNv12TapHeight / 2, DXGI_FORMAT_R8G8_UNORM, false, uv_)) &&
         initializationStep("nv12-y-view", prepareDevice_->CreateRenderTargetView(y_.get(), nullptr, yView_.put())) &&
         initializationStep("nv12-uv-view", prepareDevice_->CreateRenderTargetView(uv_.get(), nullptr, uvView_.put()));
   }
@@ -822,7 +822,8 @@ class D3DProgramBuffer {
       context->RSSetViewports(1, &viewport); context->PSSetShader(shader, nullptr, 0); context->Draw(3, 0);
     };
     if (doNv12) {
-      draw(yView_.get(), psY_.get(), 1920, 1080); draw(uvView_.get(), psUv_.get(), 960, 540);
+      draw(yView_.get(), psY_.get(), kProgramNv12TapWidth, kProgramNv12TapHeight);
+      draw(uvView_.get(), psUv_.get(), kProgramNv12TapWidth / 2, kProgramNv12TapHeight / 2);
     }
     if (doSize && !ensureSizeNv12(slot, sizeWidth, sizeHeight)) doSize = false;
     if (doSize) {
@@ -903,7 +904,7 @@ class D3DProgramBuffer {
     const HRESULT sizeFault = lateNv12Fault_ && staged.size ? lateNv12Fault_(identity, LateTap::Size, endNs) : S_OK;
     core::SharedFrameBytes nv12Bytes, sizeBytes;  // fresh: never a buffer an output holds
     const bool readNv12Ok = staged.nv12 && SUCCEEDED(nv12Fault) &&
-        readNv12Pair(slot.yRead.get(), slot.uvRead.get(), 1920, 1080, nv12Bytes, allocationFailures, mapDeadline);
+        readNv12Pair(slot.yRead.get(), slot.uvRead.get(), kProgramNv12TapWidth, kProgramNv12TapHeight, nv12Bytes, allocationFailures, mapDeadline);
     const int readW = slot.sizeReadWidth, readH = slot.sizeReadHeight;
     const bool readSizeOk = staged.size && SUCCEEDED(sizeFault) && readW > 0 && readH > 0 &&
         readNv12Pair(slot.sizeYRead.get(), slot.sizeUvRead.get(), readW, readH, sizeBytes, allocationFailures, mapDeadline);
@@ -926,7 +927,7 @@ class D3DProgramBuffer {
     if (unpublished && sameFrame) {
       if (readNv12Ok) {
         slot.frame.programNv12Shared = nv12Bytes;
-        slot.frame.programNv12Width = 1920; slot.frame.programNv12Height = 1080;
+        slot.frame.programNv12Width = kProgramNv12TapWidth; slot.frame.programNv12Height = kProgramNv12TapHeight;
         slot.nv12Staged = true;
         slot.lateNv12 = false;
         ++attached;
@@ -1003,9 +1004,9 @@ class D3DProgramBuffer {
   }
   bool readNv12(Slot& slot) {
     static core::FrameAllocationFailures allocationFailures("program-buffer-nv12");
-    if (!readNv12Pair(slot.yRead.get(), slot.uvRead.get(), 1920, 1080, slot.reusableNv12, allocationFailures)) return false;
+    if (!readNv12Pair(slot.yRead.get(), slot.uvRead.get(), kProgramNv12TapWidth, kProgramNv12TapHeight, slot.reusableNv12, allocationFailures)) return false;
     slot.frame.programNv12Shared = slot.reusableNv12;
-    slot.frame.programNv12Width = 1920; slot.frame.programNv12Height = 1080;
+    slot.frame.programNv12Width = kProgramNv12TapWidth; slot.frame.programNv12Height = kProgramNv12TapHeight;
     return true;
   }
   // #1521: never blocks delivery. A failed Program-size read leaves the frame without

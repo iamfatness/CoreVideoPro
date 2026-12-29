@@ -32,6 +32,21 @@ it (`backdropsEnabled_`). A glass look keyed downstream needs the receiver's own
   same pipeline state the Program pass used. The overlay rasters are content-cached,
   so the extra cost is the graphics draws plus one GPU-to-GPU copy. The pass records
   no admission or "draw-submitted" facts; the Program pass already did.
+- **Key and fill are one raster** (#1688 follow-up). A downstream keyer lines the key
+  up with NDI Program pixel for pixel, and NDI Program is the Program NV12 tap:
+  Program scaled to `kProgramNv12TapWidth` x `kProgramNv12TapHeight` (1920x1080),
+  whole frame, one linear sample per pixel. MediaCore sets
+  `CompositorRenderPlan::graphicsKeyOutputWidth/Height` to that size, and when the
+  canvas differs (a 4K canvas) the finished key is scaled to it in one premultiplied
+  draw with the same whole-frame linear sample, on the same render tick, before the
+  readback. So key and fill have the same size, aspect and filter, and both follow a
+  canvas change on the same frame. The key also carries its fill frame's timecode
+  (`ProgramFrame::timelineTimestamp100ns`), so a catch-up burst after a stall keeps
+  them paired; the steady-to-UTC offset is read once per process so both turn a
+  stamp into the same timecode bit for bit (drift against wall-clock UTC: a few ppm,
+  `docs/reference/output-supervisor.md`). The transparent stand-in is the fill's size too. A key whose size is
+  not the fill's is still sent but reads `warning`, `lastResultCode`
+  `key-size-mismatch`, naming both sizes.
 - **Readback off the render thread** (`D3DGraphicsKeyTap.h`). Same shape as the
   virtual-camera tap: the render thread does a non-blocking keyed-mutex
   `CopyResource`; a second D3D device on its own thread copies to staging, maps,
@@ -215,12 +230,14 @@ CPU time to unpremultiply one key frame on this dev box (Release build, one core
 `GraphicsKeyPixels.UnpremultiplyCostIsMeasuredForTypicalAndWorstFrames`, printed,
 not a gate):
 
-| Program size | Typical lower third (band over ~20 % of rows) | Worst case (every row mixed alpha) |
+| Key size | Typical lower third (band over ~20 % of rows) | Worst case (every row mixed alpha) |
 |---|---|---|
 | 1920x1080 | 1.3-1.4 ms | 7.4-7.5 ms |
 | 3840x2160 | 6.3-6.6 ms | 29.4-29.5 ms |
 
-So the reader keeps up with 60 fps at 1080p in every case and at 4K for ordinary
+The key is now always published at 1920x1080 (the fill's size), so the 1080p row is
+the one that applies whatever the canvas; the 4K row was the cost before #1688's
+follow-up. So the reader keeps up with 60 fps at 1080p in every case and at 4K for ordinary
 lower thirds. A 4K full-frame semi-transparent graphic tops out near 34 key
 frames/s on the reader thread: the reader skips frames (the ring then serves the
 newest key at or before each Program frame), Program is never slowed. Not
@@ -247,6 +264,13 @@ and GPU time of the second graphics draw.
     0.5) and cross-fade (layer opacity 0.5) carry partial alpha (peak 126) with 0
     mismatches. A rig that cannot build is attempted once per 5 s and logged once
     per size.
+  - `D3D11Compositor.GraphicsKeyIsPublishedAtTheFillSizeAndFollowsACanvasChangeOnTheSameFrame`:
+    at a 1080p and then a 4K canvas the key is 1920x1080, matched to the same
+    Program frame, with the graphic in the same place (within 2 px); at 4K it is
+    the canvas-size key box-averaged 2:1 (alpha within 2 levels).
+    `GraphicsKeyPixels.KeyIsTheFillsSizeOrReadsKeySizeMismatch`: the stand-in is the
+    fill's size; a key of another size reads `key-size-mismatch`.
+    `NdiOutputSender.KeyAndFillTimecodesMatchFrameForFrameThroughAStall`.
   - `StubCompositor.DoesNotDeclareGraphicsKeySupport`,
     `AsyncOutputSender.TogglingTheGraphicsKeyNeverInterruptsProgramNdi`,
     `NdiSourceName.SenderNameResolutionNeverLatchesAnEarlierRejection`.
