@@ -91,7 +91,40 @@ class EncodedVideoTransportStream {
       else pes.insert(pes.end(), {0, 0, 0, 1, 0x09, 0xf0});
     }
     pes.insert(pes.end(), chunk.data, chunk.data + chunk.size);
+    // #1707: a PES that fits declares its length, so a demuxer hands the picture
+    // on the moment its last byte arrives. Left open (0, allowed for video only)
+    // it waits for the NEXT picture's start: one frame interval of latency on
+    // every picture, and the last picture of a stream waits for EOF. Larger
+    // pictures (big keyframes) stay open; endVideo() closes the last one at a stop.
+    if (pes.size() - 6 <= 0xffff) {
+      pes[4] = static_cast<uint8_t>((pes.size() - 6) >> 8);
+      pes[5] = static_cast<uint8_t>(pes.size() - 6);
+    }
     emit(output, pes, kVideoPid, videoCounter_, &dts, chunk.keyframe);
+    lastPts_ = chunk.pts100ns;
+    lastDuration100ns_ = chunk.duration100ns > 0 ? chunk.duration100ns : lastDuration100ns_;
+    return true;
+  }
+
+  // #1707: ends the stream's video at a stop. An open-ended last PES (a picture
+  // over 64 KiB) is complete only when the next PES starts, so this starts one:
+  // a bounded PES holding only an access unit delimiter, one frame after the
+  // last picture. Decoders take an AUD alone as no picture.
+  bool endVideo(std::vector<uint8_t>& output) {
+    output.clear();
+    if (!started_) return false;
+    const int64_t step = lastDuration100ns_ > 0 ? lastDuration100ns_ : 166'667;
+    const int64_t pts100ns = (std::max)(lastPts_, lastDts_) + step;
+    const uint64_t pts = ticks(pts100ns - epoch_);
+    std::vector<uint8_t> pes{0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5};
+    timestamp(pes, 2, pts);
+    if (codec_ == Codec::Hevc) pes.insert(pes.end(), {0, 0, 0, 1, 0x46, 1, 0x50});
+    else pes.insert(pes.end(), {0, 0, 0, 1, 0x09, 0xf0});
+    pes[4] = static_cast<uint8_t>((pes.size() - 6) >> 8);
+    pes[5] = static_cast<uint8_t>(pes.size() - 6);
+    emit(output, pes, kVideoPid, videoCounter_, nullptr, false);
+    lastDts_ = pts100ns;
+    lastPts_ = pts100ns;
     return true;
   }
 
@@ -183,6 +216,8 @@ class EncodedVideoTransportStream {
   int64_t epoch_ = 0, lastDts_ = 0, lastAudioPts_ = 0;
   uint64_t tableDts_ = 0;
   uint8_t patCounter_ = 0, pmtCounter_ = 0, videoCounter_ = 0, audioCounter_ = 0;
+  int64_t lastPts_ = 0;
+  int64_t lastDuration100ns_ = 0;
 };
 
 } // namespace corevideo::modules

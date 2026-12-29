@@ -3000,6 +3000,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         }
         writeBitstreamToFfmpeg(wire.data(), wire.size(), &packet.metadata, packet.enqueuedAt);
         lastVideoPts100ns = (std::max)(lastVideoPts100ns, packet.metadata.pts100ns);
+        lastVideoUnitBytes_.store(static_cast<int64_t>(packet.metadata.size), std::memory_order_relaxed);
       } else {
         writeBitstreamToFfmpeg(packet.bytes.data(), packet.bytes.size(), &packet.metadata, packet.enqueuedAt);
       }
@@ -3010,6 +3011,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // its packet buffer while the connection is still up; only silence is left
     // for the close to cut.
     const int64_t tailHoldMs = tailSilenceHoldMs_.load(std::memory_order_acquire);
+    if (drainedToEnd && unified && transport.started() && tailHoldMs > 0 && lastVideoPts100ns >= 0 &&
+        transport.endVideo(wire)) {
+      // The last picture may be an open-ended PES (over 64 KiB): close it now,
+      // not at EOF. Not a picture: no mux video telemetry.
+      writeTransportAudioToFfmpeg(wire.data(), wire.size(), 0);
+    }
     if (drainedToEnd && unified && transport.started() && tailHoldMs > 0 && !tailSilenceAdts_.empty() &&
         lastVideoPts100ns >= 0) {
       constexpr int64_t kAacFrame100ns = 1024LL * 10'000'000LL / 48000;
@@ -3855,6 +3862,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stop.stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - stopStarted).count();
       stop.holdMs = holdMs;
+      stop.lastVideoUnitBytes = lastVideoUnitBytes_.load(std::memory_order_relaxed);
       sender_.lastStop = stop;
       // One line per stop; a stop that could not flush is loud.
       ::corevideo::core::nativeLogf(
@@ -4202,6 +4210,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::vector<uint8_t> tailSilenceAdts_;
   std::atomic<int64_t> tailSilenceHoldMs_{0};
   std::atomic<int> tailSilenceFramesWritten_{0};
+  std::atomic<int64_t> lastVideoUnitBytes_{0};  // #1707: the last picture written, for lastStop
   std::vector<uint8_t> silentAdtsCache_;  // one encoded silent AAC frame, 48 kHz stereo  // #1707: graceful stop: finish the queue, then leave
   // Read by the submit path with NO lock (see bitstreamBufferedMs). Written only
   // under bitstreamQueueMutex_, where the queue is already being mutated.
