@@ -54,6 +54,8 @@ public sealed partial class StudioViewModel
         // Guest plates are dirty against the Sources text projected here (Task 6: name changes wait for Update).
         var service = new GraphicsPlayoutService(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics, slotsEnabled: true) {
             AirEntries = () => GuestEntries,
+            // #1716: a Show or Cue waiting on its cue's preparation reads the core's state now, not at the next 250 ms poll.
+            RefreshState = cancellation => _bridge.PollSnapshotAsync(cancellation),
             // P4: a Tile names row tied to the Program or Preview scene is in use (armed); any other idle row releases its hidden plates.
             CurrentSceneIds = () => new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).ToArray(),
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.

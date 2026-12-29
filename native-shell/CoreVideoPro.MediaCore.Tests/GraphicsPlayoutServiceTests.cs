@@ -43,16 +43,16 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         if (_heldDelays.TryGetValue(span, out var held)) return held.Task.WaitAsync(cancellation);
         return Task.CompletedTask;
     }
-    private (GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service) Build()
+    private (GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service) Build(Func<CancellationToken, Task>? refresh = null)
     {
         var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
-        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => _now ?? DateTime.UtcNow));
+        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => _now ?? DateTime.UtcNow) { RefreshState = refresh });
     }
     private DateTime? _now;
-    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> BuildWithDefaultPlaylist()
+    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> BuildWithDefaultPlaylist(Func<CancellationToken, Task>? refresh = null)
     {
-        var built = Build();
+        var built = Build(refresh);
         Assert.True(await built.Library.SavePlaylistAsync(GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state), GraphicsWorkspaceLibrary.DefaultShotLayouts()), built.Library.Status);
         return built;
     }
@@ -590,6 +590,44 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         var hides = Commands.Where(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide").Select(c => c.Body.GetProperty("instanceId").GetString()).ToArray();
         Assert.Equal([GraphicsPlayoutService.InstanceIdFor(row.Id, "variant:ada")], hides);
         Assert.Equal(["variant:alan", ""], service.Strip.OnProgram.Select(i => i.SourceId).OrderBy(s => s.Length == 0).ToArray());
+    }
+
+    /// <summary>#1716: a Show whose cue is still being prepared reads the core's state now (RefreshState) instead of re-reading the
+    /// last background poll every 50 ms, so the take is sent as soon as the core reports the cue ready. Same commands, same order.</summary>
+    [Fact] public async Task PlayInWaitingOnItsCueReadsTheCoreStateNow()
+    {
+        var refreshes = 0;
+        var (library, service) = await BuildWithDefaultPlaylist(_ => {
+            // The core finishes preparing between the first and second reads.
+            if (++refreshes == 2) _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() };
+            return Task.CompletedTask;
+        });
+        _holdCueInstance = "playlist-title";   // the cue stays pending until a read finds it ready (Observe never flips it)
+        var result = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist[1]));
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(new[] { "graphics.instance.create", "graphics.instance.cue", "graphics.instance.trigger" }, Actions);
+        Assert.Equal(2, refreshes);
+        Assert.Equal([GraphicsPlayoutService.CueRefreshGap, GraphicsPlayoutService.CueRefreshGap], _delays);   // no fixed 50 ms re-check
+        Assert.Equal(1, _state.Instances.Single(i => i.InstanceId == "playlist-title").ProgramRevision);
+    }
+
+    /// <summary>#1716: a read turned away because a sync is already in flight (it publishes its own snapshot) waits only the gap;
+    /// any other failed read falls back to the fixed 50 ms re-check. Neither refuses the Show.</summary>
+    [Fact] public async Task PlayInCueReadsThatFailKeepWaitingWithinTheDeadline()
+    {
+        var refreshes = 0;
+        var (library, service) = await BuildWithDefaultPlaylist(_ => ++refreshes switch {
+            1 => throw new MediaCoreSyncInFlightException(),
+            2 => throw new IOException("pipe closed"),
+            _ => Ready(),
+        });
+        Task Ready() { _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() }; return Task.CompletedTask; }
+        _holdCueInstance = "playlist-title";
+        var result = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist[1]));
+        Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(3, refreshes);
+        Assert.Equal([GraphicsPlayoutService.CueRefreshGap, GraphicsPlayoutService.CueRefreshGap, TimeSpan.FromMilliseconds(50), GraphicsPlayoutService.CueRefreshGap], _delays);
+        Assert.Equal("graphics.instance.trigger", Actions.Last());
     }
 
     [Fact] public async Task PlayInCreatesCuesWaitsThenShowsFromCue()

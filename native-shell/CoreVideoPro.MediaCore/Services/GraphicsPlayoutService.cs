@@ -80,6 +80,13 @@ public sealed partial class GraphicsPlayoutService
         library.Changed += (_, _) => { RecomputeTilePlates(); Observe(_observe()); Changed?.Invoke(this, EventArgs.Empty); };
     }
 
+    /// <summary>#1716: reads the core's state now (a snapshot poll). A Show or Cue waiting for its cue to be prepared asks for it
+    /// instead of waiting for the next background poll (up to 250 ms), so the take follows the core's readiness within a frame or
+    /// two. Null (tests, no core) keeps the fixed 50 ms re-check.</summary>
+    public Func<CancellationToken, Task>? RefreshState { get; init; }
+    /// <summary>The least time between two of those reads (one frame at 60 fps), so a read the core answers at once never spins.</summary>
+    internal static readonly TimeSpan CueRefreshGap = TimeSpan.FromMilliseconds(16);
+
     public event EventHandler? Changed;
     public event EventHandler? StripChanged;
     public GraphicsStripState Strip { get; private set; } = GraphicsStripState.Empty;
@@ -762,9 +769,22 @@ public sealed partial class GraphicsPlayoutService
             if (current.CueRevision == revision && !current.CuePending) break;
             if (_utcNow() >= until) return Refuse(current.MotionStyleWarning == GraphicsMotionStyleChoice.SlowWarning
                 ? GraphicsCoreReasons.Describe(GraphicsMotionStyleChoice.SlowWarning) : "The graphic is still preparing. Retry when ready.");
-            await _delay(TimeSpan.FromMilliseconds(50), cancellation);
+            await AwaitCueStateAsync(cancellation);
         }
         return new() { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "Cued to Preview; it rides the next Take." };
+    }
+
+    /// <summary>#1716: the wait between two readiness checks of a cue being prepared. With <see cref="RefreshState"/> it reads the core's
+    /// state now, at least <see cref="CueRefreshGap"/> apart; a sync already in flight publishes its own snapshot, so it only waits the gap.
+    /// Any other failed read falls back to the fixed 50 ms re-check. The caller's deadline bounds the wait either way.</summary>
+    private async Task AwaitCueStateAsync(CancellationToken cancellation)
+    {
+        if (RefreshState is not { } refresh) { await _delay(TimeSpan.FromMilliseconds(50), cancellation); return; }
+        var gap = _delay(CueRefreshGap, cancellation);
+        try { await refresh(cancellation); }
+        catch (MediaCoreSyncInFlightException) { }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException) { await _delay(TimeSpan.FromMilliseconds(50), cancellation); }
+        await gap;
     }
 
     /// <summary>The words for a failed preparation: a known core reason code in plain words (W6 I5: a crawl too long for the canvas), else
