@@ -1377,10 +1377,29 @@ TEST(RemoteVideoOutputRpc, CoreAnswersSetRemoteVideoOutputAndAlwaysReportsTheNod
   EXPECT_GE(revision, 1);
   const auto again = rpc.handle(Json::Object{{"id", "6"}, {"type", "set-remote-video-output"}, {"enabled", false}});
   ASSERT_TRUE(again.get("ok")->asBool());
-  EXPECT_GT(again.get("requestRevision")->asNumber(), revision) << "every accepted request is a new revision";
-  const auto snapshot = core.sessionState();
-  const auto* node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
+  const auto disableRevision = again.get("requestRevision")->asNumber();
+  EXPECT_GT(disableRevision, revision) << "every accepted request is a new revision";
+  // #1668: the publisher applies a request on its control thread (with WebRTC:
+  // teardown of the enable first), so the status catches up asynchronously and
+  // says which request it describes. Reading it right after the reply, under
+  // load, found the enable's "starting"/"failed": the status was correct for
+  // its revision, the test read too early. The contract the shell relies on:
+  // a status at or past the disable's revision is "off", and no status claims
+  // that revision before it is true. Wait on that condition, never on time.
+  corevideo::rpc::Json snapshot;
+  const corevideo::rpc::Json* node = nullptr;
+  const auto caughtUp = waitFor([&] {
+    snapshot = core.sessionState();
+    node = snapshot.get("compositor") ? snapshot.get("compositor")->get("remoteVideoOutput") : nullptr;
+    if (!node || !node->get("revision") || !node->get("revision")->isNumber()) return false;
+    const auto described = node->get("revision")->asNumber();
+    if (described < disableRevision) return false;
+    EXPECT_EQ(node->getString("state"), "off") << "a status claiming the disable's revision must be off";
+    return true;
+  }, 10000);
   ASSERT_TRUE(node) << "compositor.remoteVideoOutput must always be present";
+  ASSERT_TRUE(caughtUp) << "the status never caught up with the disable (revision " << disableRevision << "), state "
+                        << node->getString("state");
   ASSERT_TRUE(node->get("revision") && node->get("revision")->isNumber());
   ASSERT_TRUE(node->get("retryable") && node->get("retryable")->isBool());
   EXPECT_EQ(node->getString("state"), "off");
