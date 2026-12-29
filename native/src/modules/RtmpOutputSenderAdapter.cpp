@@ -3512,8 +3512,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       const auto* end = reinterpret_cast<const uint8_t*>(pendingAudioPcm_->data() + pendingAudioPcm_->size());
       audioQueue_.emplace_back(begin, end);
       audioQueuedBytes_ += static_cast<size_t>(end - begin);
-      const size_t maxBytes = static_cast<size_t>((std::max)(1, activeAudioSampleRate_)) *
-                              static_cast<size_t>((std::max)(1, activeAudioChannels_)) * sizeof(float) * 5;
+      // #1708: the PROCESS's layout. A silent stream has no Program layout
+      // (0 x 0), and a bound built from it (20 bytes) dropped every queued
+      // buffer of silence: FFmpeg got no audio and stalled the video behind it.
+      const size_t maxBytes = static_cast<size_t>((std::max)(1, processAudioSampleRate())) *
+                              static_cast<size_t>((std::max)(1, processAudioChannels())) * sizeof(float) * 5;
       while (audioQueuedBytes_ > maxBytes && !audioQueue_.empty()) {
         audioQueuedBytes_ -= audioQueue_.front().size();
         audioQueue_.pop_front();
@@ -3521,7 +3524,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     audioQueueCv_.notify_one();
     sender_.audioBytesSent = audioBytesWritten_.load();
-    const int bytesPerFrame = (std::max)(1, activeAudioChannels_) * static_cast<int>(sizeof(float));
+    const int bytesPerFrame = (std::max)(1, processAudioChannels()) * static_cast<int>(sizeof(float));
     sender_.audioFramesSent = sender_.audioBytesSent / bytesPerFrame;
     return;
 #else
@@ -3540,7 +3543,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 #endif
     if (accepted > 0) {
       sender_.audioBytesSent += static_cast<int64_t>(accepted);
-      const int bytesPerFrame = (std::max)(1, activeAudioChannels_) * static_cast<int>(sizeof(float));
+      const int bytesPerFrame = (std::max)(1, processAudioChannels()) * static_cast<int>(sizeof(float));
       sender_.audioFramesSent += static_cast<int64_t>(accepted / static_cast<size_t>(bytesPerFrame));
     }
   }
