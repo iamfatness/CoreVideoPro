@@ -970,7 +970,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
 }
 
 // #1707: RTMP and HLS take the same transport stream into FFmpeg (bounded video
-// PES, the AUD-only end of video at a stop). A local RTMP listener records an FLV;
+// PES, the padding PES that ends the video at a stop). A local RTMP listener records an FLV;
 // HLS runs when COREVIDEO_TEST_HLS_PUT_URL names a PUT server and
 // COREVIDEO_TEST_HLS_DIR the folder it writes. Each must decode with no error and
 // hold every picture the sender wrote (HLS: every picture of its finished segments).
