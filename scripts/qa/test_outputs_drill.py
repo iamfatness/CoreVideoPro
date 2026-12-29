@@ -211,16 +211,21 @@ class RowsAndAggregation(unittest.TestCase):
 
 # ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
 
-def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=(), late=None, drift_ppm=0.0):
-    """ndi-receive.py capture rows: timestamp = (identity / fps - offset) s in 100 ns ticks.
-    late: {identity: ms} sent that much late (a sender stall); drift_ppm: the sender's
-    system clock running that much fast against the frame clock."""
+def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fps=60, invalid=(), late=None, drift_ppm=0.0,
+             sent_late=None, timecode_shift_ms=0.0):
+    """ndi-receive.py capture rows: timecode = (identity / fps - offset) s in 100 ns ticks.
+    late: {identity: ms} the sender STAMPED that frame that much late (its timecode off
+    the frame clock, as a send-time timecode was before #1688); drift_ppm: the sender's
+    clock running that much fast against the frame clock. sent_late: {identity: ms}
+    libNDI SENT it that much late (only the receive-side timestamp moves; #1689).
+    timecode_shift_ms: every timecode moved by that much (a key not on its fill frames)."""
     rows = []
-    late = late or {}
+    late, sent_late = late or {}, sent_late or {}
     for index, identity in enumerate(identities):
         lit = identity in on
-        seconds = identity / fps * (1 + drift_ppm * 1e-6) - offset + late.get(identity, 0) / 1000
-        rows.append({'index': index, 'timecode': 0, 'timestamp': int(round(seconds * 10_000_000)),
+        seconds = identity / fps * (1 + drift_ppm * 1e-6) - offset + late.get(identity, 0) / 1000 + timecode_shift_ms / 1000
+        rows.append({'index': index, 'timecode': int(round(seconds * 10_000_000)),
+                     'timestamp': int(round((seconds + sent_late.get(identity, 0) / 1000) * 10_000_000)),
                      'width': 1920, 'height': 1080, 'fourcc': 'BGRA' if key else 'BGRX',
                      'frameRateN': fps * 1000, 'frameRateD': 1000,
                      'maxLumaOutsideCounters': 16.0 if (key or identity in black) else 128.0,
@@ -274,11 +279,37 @@ class GraphicsFtbRows(unittest.TestCase):
         self.assertAlmostEqual(fit['offsetSeconds'], -1_700_000_123.25, places=4)
         self.assertLess(fit['maxDeviationMs'], 0.01)
         self.assertEqual((fit['frames'], fit['span']), (66, None))
-        rows[10]['timestamp'] += 9 * 10_000   # 9 ms late: over half a frame (8.33 ms)
+        rows[10]['timecode'] += 9 * 10_000    # stamped 9 ms late: over half a frame (8.33 ms)
         with self.assertRaisesRegex(ValueError, 'more than half a frame'):
             judge.ndi_clock_offset(rows, 60)
         with self.assertRaisesRegex(ValueError, 'no decoded QA counter'):
             judge.ndi_clock_offset(ndi_rows(range(100, 166), key=True), 60)
+
+    def test_counted_held_repeats_do_not_move_the_clock_fit(self):
+        # #1689 drill: frame 9386 held over four slots at a canvas switch; each repeat
+        # carries its own slot's timecode, so only the first row of an identity is fitted.
+        identities = list(range(100, 140)) + [139] * 4 + list(range(144, 200))
+        rows = ndi_rows(range(100, 200))
+        for row, identity in zip(rows, identities):
+            row['qaIdentity'] = identity
+        fit = judge.ndi_clock_offset(rows, 60)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+        self.assertEqual(fit['frames'], 96)
+
+    def test_ndi_clock_fit_places_frames_by_timecode_not_send_time(self):
+        # #1689: after a stall libNDI sends pending frames late (66-70 ms in the forced-stall
+        # drills); their timecodes stay on the frame clock, so the fit does too.
+        span = judge.fit_span(ftb_intervals())
+        rows = ndi_rows(range(100, 100 + 60 * 120), sent_late={125: 66.5, 126: 50, 127: 33})
+        fit = judge.ndi_clock_offset(rows, 60, span)
+        self.assertLess(fit['maxDeviationMs'], 0.01)
+
+    def test_a_key_on_its_fill_frames_is_placed_and_one_off_them_is_named(self):
+        program = ndi_rows(range(100, 166))
+        self.assertIsNone(judge.key_on_program_frames(program, ndi_rows(range(110, 170), key=True)))
+        reason = judge.key_on_program_frames(program, ndi_rows(range(100, 166), key=True, timecode_shift_ms=3))
+        self.assertIn('65 of 65 NDI key timecodes are not NDI Program frame times', reason)
+        self.assertIn('no time span', judge.key_on_program_frames(program, ndi_rows(range(500, 510), key=True)))
 
     def test_ndi_clock_fit_spans_the_graphics_timeline_only(self):
         intervals = ftb_intervals()
@@ -676,7 +707,7 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
     from the real graphics-ftb-verdict.py, each output placed by its own QA counter."""
 
     def run_ftb(self, camera=False, recording_picture=None, key_on=FTB_ON, intervals=None, vcam_luma=None,
-                ndi_identities=range(100, 166), late=None, drift_ppm=0.0):
+                ndi_identities=range(100, 166), late=None, drift_ppm=0.0, sent_late=None, key_timecode_shift_ms=0.0):
         black = lambda identity: 16 if identity in FTB_BLACK else 128
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -693,9 +724,11 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             ndi = root / 'ndi'
             (root / 'graphics' / 'captures.json').write_text(json.dumps(
                 {'folder': str(ndi), 'program': 'HOST (Program)', 'key': 'HOST (Program Graphics)'}), encoding='utf-8')
-            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(ndi_identities, black=FTB_BLACK, late=late, drift_ppm=drift_ppm))
+            write_ndi_capture(ndi, 'HOST (Program)', ndi_rows(ndi_identities, black=FTB_BLACK, late=late, drift_ppm=drift_ppm,
+                                                              sent_late=sent_late))
             write_ndi_capture(ndi, 'HOST (Program Graphics)', ndi_rows(ndi_identities, key=True, on=key_on, late=late,
-                                                                      drift_ppm=drift_ppm), FTB_BOX)
+                                                                      drift_ppm=drift_ppm, sent_late=sent_late,
+                                                                      timecode_shift_ms=key_timecode_shift_ms), FTB_BOX)
             verdict = judge.run(root)
             return verdict, {row['output']: row for row in verdict['outputs']}
 
@@ -749,6 +782,19 @@ class GraphicsFtbEndToEnd(unittest.TestCase):
             self.assertIn('20.0 ms at frame 125', rows[name]['reason'])
         self.assertEqual(rows['NDI Program']['status'], 'PASS', rows['NDI Program'])   # identities need no clock fit
         self.assertEqual(rows['FTB Program recording']['status'], 'PASS')
+
+    def test_frames_sent_late_after_a_stall_leave_every_ndi_row_judged(self):
+        # #1689: the forced-stall drill's 4K switch, inside the span: frames SENT up to 66.5 ms
+        # late, stamped with their own frame time. Placed by timecode, every NDI row is judged.
+        verdict, rows = self.run_ftb(ndi_identities=range(100, 100 + 60 * 120), sent_late={125: 66.5, 126: 50, 127: 33})
+        for name in ('FTB NDI Program', 'FTB NDI key', 'NDI Program'):
+            self.assertEqual(rows[name]['status'], 'PASS', (name, rows[name]))
+
+    def test_a_key_not_stamped_with_its_fill_frames_is_not_judged(self):
+        verdict, rows = self.run_ftb(key_timecode_shift_ms=3)
+        self.assertEqual(rows['FTB NDI key']['status'], 'NOT JUDGED', rows['FTB NDI key'])
+        self.assertIn('not NDI Program frame times', rows['FTB NDI key']['reason'])
+        self.assertEqual(rows['FTB NDI Program']['status'], 'PASS', rows['FTB NDI Program'])
 
     def test_a_drifting_sender_clock_leaves_the_ftb_rows_judged(self):
         # 5 ppm over a 2000 s capture: 10 ms end to end, 0.04 ms across the fitted span.
@@ -860,19 +906,102 @@ class CountedCameraRepeats(unittest.TestCase):
 
 class NdiSenderJudge(unittest.TestCase):
     @staticmethod
-    def row(qpc, sent, held, delivered, buffer_held):
-        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held}],
-                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held}}
+    def row(qpc, sent, held, delivered, buffer_held, in_flight=0):
+        # The delivered Program frame number is the delivery count; the sender has sent up to
+        # `in_flight` frames fewer (0 = quiescent at this snapshot).
+        return {'qpc': str(qpc), 'senders': [{'destination': 'ndi', 'framesSent': sent, 'programHeldFrames': held,
+                                              'lastFrameNumber': delivered - in_flight}],
+                'programBuffer': {'delivered': delivered, 'deliveredTotal': delivered, 'heldDeliveries': buffer_held},
+                'snapshot': {'programFrame': {'frameNumber': delivered}}}
+
+    def framed(self, rows, lead=(0, 0), tail=(0, 0)):
+        """rows inside [10, 1000]; a lead-in snapshot before it and a tail snapshot after it,
+        each with the given (sent gap, held gap) relative to the first / last row."""
+        first, last = rows[0], rows[-1]
+        base_sent = first['programBuffer']['deliveredTotal'] - first['senders'][0]['framesSent']
+        base_held = first['programBuffer']['heldDeliveries'] - first['senders'][0]['programHeldFrames']
+        def at(qpc, at_row, gaps):  # a settled snapshot: the first row's gaps plus `gaps`
+            pb = at_row['programBuffer']
+            return self.row(qpc, pb['deliveredTotal'] - base_sent - gaps[0], pb['heldDeliveries'] - base_held - gaps[1],
+                            pb['deliveredTotal'], pb['heldDeliveries'])
+        return [at(5, first, lead)] + rows + [at(1005, last, tail)]
 
     def test_one_send_per_delivery_and_every_held_counted_passes(self):
-        v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)], 0, 100)
+        v = judge.ndi_sender_verdict(self.framed([self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)]), 10, 1000)
         self.assertTrue(v['passed'])
         self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
 
     def test_a_missing_send_or_an_uncounted_hold_fails(self):
-        for last in (self.row(20, 699, 6, 1100, 6), self.row(20, 700, 5, 1100, 6)):
-            v = judge.ndi_sender_verdict([self.row(10, 100, 0, 500, 0), last], 0, 100)
+        for last, tail in ((self.row(20, 699, 6, 1100, 6), (1, 0)), (self.row(20, 700, 5, 1100, 6), (0, 1))):
+            v = judge.ndi_sender_verdict(self.framed([self.row(10, 100, 0, 500, 0), last], tail=tail), 10, 1000)
             self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_without_a_lead_in_or_a_tail_it_is_not_judged(self):
+        rows = [self.row(10, 100, 0, 500, 0), self.row(20, 700, 6, 1100, 6)]
+        for samples, words in ((rows + self.framed(rows)[-1:], 'before the measured start'),
+                               (self.framed(rows)[:1] + rows, 'after the measured end')):
+            v = judge.ndi_sender_verdict(samples, 10, 1000)
+            self.assertIn(words, v['error'])
+            self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'NOT JUDGED')
+
+    def window(self, first_qpc, first_delivered, floor, in_flight):
+        """10 jittery snapshots: gap = floor + in_flight[i], quiescent where in_flight[i] == 0."""
+        return [self.row(first_qpc + i, first_delivered + 30 * i - floor - f, 2 * i, first_delivered + 30 * i, 2 * i, f)
+                for i, f in enumerate(in_flight)]
+
+    def test_jittery_edge_windows_that_touch_their_floor_pass(self):
+        # Re-review (a): real 10-sample lead-in and tail, jittering 0..2 in flight, each touching its floor.
+        lead = self.window(0, 100, 0, [1, 2, 1, 0, 1, 2, 1, 1, 0, 2])
+        rows = self.window(10, 400, 0, [1, 0, 2, 1, 1, 0, 1, 2, 0, 1])
+        tail = self.window(1001, 1000, 0, [2, 1, 0, 1, 2, 1, 1, 0, 1, 2])
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['uncountedHeld'], v['passed'], v['leadQuiescent'], v['tailQuiescent']), (0, 0, True, 2, 2))
+
+    def test_a_lead_in_that_never_touches_its_floor_cannot_hide_a_loss(self):
+        # Re-review (b): the lead-in sits at 1 in flight on all 10 samples (true floor 0) and one frame
+        # is lost: the old floors read 1 -> 1, missing 0, PASS. No quiescent lead-in sample: NOT JUDGED.
+        lead = self.window(0, 100, 0, [1] * 10)
+        rows = self.window(10, 400, 0, [1, 0, 2, 1, 1, 0, 1, 2, 0, 1])
+        tail = self.window(1001, 1000, 1, [0, 1, 0, 2, 1, 0, 1, 1, 0, 2])  # one frame lost: floor 1
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertFalse(v.get('passed'), v)
+        self.assertIn('no quiescent ndi snapshot', v['error'])
+        self.assertIn('lead-in', v['error'])
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'NOT JUDGED')
+        # With one quiescent lead-in sample the true floor is read, and the loss FAILS.
+        lead = self.window(0, 100, 0, [1, 1, 1, 1, 0, 1, 1, 1, 1, 1])
+        v = judge.ndi_sender_verdict(lead + rows + tail, 10, 1000)
+        self.assertEqual((v['missing'], v['passed']), (1, False))
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'FAIL')
+
+    def test_a_loss_late_in_the_interval_is_caught_for_sends_and_holds(self):
+        # Review of #1693: the in-flight jitter's minimum in the last 10 snapshots falls at i=12;
+        # a loss from i=13 on was invisible to a floor taken inside the interval. The tail floor sees it.
+        jitter = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 2, 1]
+        for field in ('sent', 'held'):
+            rows = []
+            for i, j in enumerate(jitter):
+                lost = 1 if i >= 13 else 0
+                sent = 100 + 30 * i - j - (lost if field == 'sent' else 0)
+                held = 2 * i - (lost if field == 'held' else 0)
+                rows.append(self.row(10 + i, sent, held, 100 + 30 * i, 2 * i))
+            tail = (1, 0) if field == 'sent' else (0, 1)
+            v = judge.ndi_sender_verdict(self.framed(rows, lead=(0, 0), tail=tail), 10, 1000)
+            key = 'missing' if field == 'sent' else 'uncountedHeld'
+            self.assertEqual((v[key], v['passed']), (1, False), field)
+
+    def test_a_frame_in_flight_at_a_snapshot_is_not_missing_but_a_lost_one_is(self):
+        # #1689: up to 3 frames pending on the NDI worker; the gap jitters 0..2 at snapshots.
+        jitter = [0, 1, 0, 2, 1, 0, 1, 0, 0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 2, 1]
+        rows = [self.row(10 + i, 100 + 30 * i - j, 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
+        v = judge.ndi_sender_verdict(self.framed(rows, lead=(0, 0), tail=(0, 0)), 10, 1000)
+        self.assertNotEqual(v['framesSent'], v['delivered'])     # the old two-snapshot delta read "missing 1"
+        self.assertEqual((v['missing'], v['passed'], v['inFlightMax']), (0, True, 2))
+        self.assertEqual(judge.ndi_sender_row(v, 'p')['status'], 'PASS')
+        lost = [self.row(10 + i, 100 + 30 * i - j - (1 if i >= 10 else 0), 0, 100 + 30 * i, 0) for i, j in enumerate(jitter)]
+        v = judge.ndi_sender_verdict(self.framed(lost, lead=(0, 0), tail=(1, 0)), 10, 1000)
+        self.assertEqual((v['missing'], v['passed']), (1, False))
+        self.assertIn('1 missing', judge.ndi_sender_row(v, 'p')['reason'])
 
     def test_an_older_build_is_not_judged(self):
         old = [{'qpc': '10', 'senders': [{'destination': 'ndi', 'framesSent': 1}], 'programBuffer': {'delivered': 1}},

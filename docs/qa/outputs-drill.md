@@ -390,8 +390,12 @@ and starts one capture for each. That way a slow NDI setup cannot eat into the c
 - **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + `Seconds` + 20 + 125 s: the settle,
   the whole measured interval (which holds the timeline, since `Seconds` >= 120), a 20 s tail and the setup allowance.
   That is 310 s at the minimum and scales with `-Seconds`, so NDI Program is judged over the same run as the other
-  outputs. The captures write per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows
-  the captures:
+  outputs. The captures write per-frame summaries, never raw frames. Capture never waits for a summary (#1689): the
+  capture loop copies the packed pixels, frees the NDI frame and hands the frame to a pool of summary threads
+  (`--workers`, default up to 6); lines are written in capture order, with at most 16 frames waiting. Summarising a
+  3840x2160 key frame on the capture thread took about 38 ms, so the key capture dropped 2,704 frames in the 4K part
+  of a forced-stall drill, and the CPU it took cost the Program capture frames too. The 125 s allowance covers the
+  setup that follows the captures:
   - their own first-frame waits (2 x 20 s);
   - the camera's device discovery (20 s);
   - the camera's first frame and serving proof (35 s);
@@ -431,7 +435,8 @@ For each action the drill reads `programFrame.frameNumber` just before sending i
 - FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
 - FTB off: the first snapshot with the fade back under way;
 - Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
-  is the end of the exit.
+  is the end of the exit. It also records the last snapshot with the title on air and not yet `exiting`
+  (`lastOnAirFrame`, #1689): the exit starts after that frame.
 
 Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
 use elapsed time, so this never causes a false failure.
@@ -445,7 +450,9 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
 - `transitions`: one 0.5 s transition starting at each edge (the verdict's cap), 2 s in all over a judged span of about
   90 s.
 - `graphicOn`: [Show, FTB on) and [FTB off, Hide), each with the title's box. The Show edge is the title's first composed
-  frame.
+  frame. The Hide edge is `lastOnAirFrame` when it is later than the frame read before the request (#1689): the
+  request's round trip through the shell took about 0.5 s in the forced-stall drill, so an edge at the request put
+  the whole 200 ms exit past its 0.5 s transition and the key could not be judged.
 - `ftbSteady`: from 300 ms after the frame where the opacity read 1 (plus the margin) to the last frame rendered before
   FTB off was sent.
 - `outputs[].fps`: `<programFrame.fps>/1`. The core's output rate is an integer, and the NDI senders declare `fps*1000/1000`.
@@ -464,12 +471,15 @@ by up to the Program buffer plus one tick, so every bound read from a snapshot i
   or clock drift cannot touch it. The judge loads every capture row into memory: about 120 k rows per capture for a
   30-minute run.
 - **Placing each output on the frame clock.** The offset comes from the output's own counter:
-  - NDI Program: the median of identity / fps - NDI timestamp, **over the graphics timeline span only** (`fit_span`,
-    fix round 3): from the first edge minus 5 s to the last window end plus 5 s. The core sends NDI video with
-    timestamp 0, so the NDI SDK stamps each frame from the system clock when it is sent
-    (`NdiOutputSenderAdapter.cpp`). A fit over the whole run would also carry every unrelated sender stall and the
-    system clock's rate drift against the frame clock, so it is never used;
-  - the key: the same offset, since it comes from the same sender clock and is frame-matched to Program;
+  - NDI Program: the median of identity / fps - NDI **timecode**, **over the graphics timeline span only**
+    (`fit_span`, fix round 3): from the first edge minus 5 s to the last window end plus 5 s. Since #1688 the core
+    stamps each NDI frame's timecode with the frame's own media-clock time in UTC (`NdiOutputSenderAdapter.cpp`).
+    libNDI's receive-side `timestamp` is the moment the frame was sent, so frames sent late after a stall sat 66-70 ms
+    off the frame clock and the FTB NDI rows could not be judged (#1689); it is never used to place a frame. A fit over
+    the whole run would also carry the media clock's rate drift against UTC, so it is never used;
+  - the key: the same offset, once every key timecode is shown to be one of NDI Program's frame timecodes
+    (`key_on_program_frames`; the key carries its fill frame's timecode). A key stamped otherwise is NOT JUDGED,
+    with the count named;
   - the Program recording and the stream: the first 120 frames' identity / fps - presentation time.
 
   If any fitted frame deviates by more than half a frame (8.33 ms at 60 fps; never widened), that output is NOT JUDGED,
@@ -564,10 +574,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 - `-ForceSwitchStallMs <1-500>` (with `-LiveCanvasChange`) sets `COREVIDEO_QA_SWITCH_STALL_MS` for the launch, so the render
   thread stalls once at each switch. Missed slots then really happen inside the switch windows, and the run proves the counted
   held-repeat path on every output, not only that no slot was missed. The shell never sets it.
-- **NDI Program (sender)** judges NDI at the sender, because the NDI capture tool cannot keep up with a 4K Program.
-  Over the measured interval it compares the NDI sender with the Program buffer, both read from the same snapshots:
-  - `framesSent` must equal `programBuffer.delivered` (one send per delivery);
-  - `programHeldFrames` must equal `programBuffer.heldDeliveries` (every repeat counted).
+- **NDI Program (sender)** judges NDI at the sender: one send per Program delivery, every held repeat counted. It reads
+  the NDI sender and the Program buffer from the same snapshots (`samples.ndjson`), as two gaps:
+  - `programBuffer.deliveredTotal - framesSent` (deliveries not sent; `deliveredTotal` spans live resizes);
+  - `programBuffer.heldDeliveries - programHeldFrames` (held repeats not counted).
+
+  The NDI worker keeps up to 3 pending frames (#1688), so at any snapshot a delivery can still be in flight and the
+  first gap jitters by a frame or two with nothing lost; a lost frame raises it for good. So each gap is read as its
+  floor (its smallest value, nothing in flight) over 10 snapshots outside the measured interval: the lead-in just
+  before its start and the sampling tail just after its end. The drill samples both: the settle before the measured
+  interval and the NDI captures' tail after it. Every loss inside the interval lies between the two floors wherever it
+  falls, so the sender passes only when neither floor moved (`missing` and `uncountedHeld` 0). The row also reports
+  `inFlightMax`, the most deliveries in flight at a snapshot inside the interval. A loss within the lead-in or the tail
+  reads as missing too: loud, never a silent pass. With no lead-in or no tail the row is NOT JUDGED. A floor is taken
+  only from quiescent snapshots, where the sender had already sent the delivered Program frame
+  (`senders[].lastFrameNumber` >= `snapshot.programFrame.frameNumber`, both sampled from the same snapshot): nothing
+  was in flight, so that gap is the true floor. A window that never reached quiescence would read its floor too high and
+  could hide a loss, so an edge window without a quiescent snapshot is NOT JUDGED.
 - The virtual camera receiver reads a larger canvas's counter scaled down (`decodeScaledDeliveryCounter`, for
   3840x2160 and 2560x1440 Programs). The native decode alone read a 4K Program's counter in the 1080p camera as torn.
 - Results of the runs: [`canvas-mismatch-drills-2026-12-26.md`](canvas-mismatch-drills-2026-12-26.md).

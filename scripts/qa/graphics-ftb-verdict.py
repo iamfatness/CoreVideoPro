@@ -55,7 +55,9 @@ Inputs, chosen by file name:
             Sibling names come from stripping the known suffix from the full
             file name, so dotted NDI names ("PC.local (CoreVideo Pro)") work.
   NDI luma is Y = 16 + 219/255 * (0.2126 R + 0.7152 G + 0.0722 B), exact and
-  unrounded; frame time = the sender's NDI timestamp / 1e7 s; the key must have
+  unrounded; frame time = the sender's NDI timecode / 1e7 s (the frame's own
+  media-clock time since #1688; libNDI's send-time timestamp puts a frame sent
+  late after a stall off the frame clock, #1689); the key must have
   arrived as BGRA.
   other     a video file decoded by ffmpeg to yuv420p; the Y plane is judged as
             stored. Frame time = the frame's presentation timestamp (ffprobe
@@ -120,6 +122,10 @@ _WEIGHT_LIMIT = (MAX_FTB_Y - LIMITED_BLACK_Y) * WEIGHT_SCALE
 LISTED_FAILURES = 50
 NDI_TICKS_PER_SECOND = 10_000_000
 NDI_TIMESTAMP_UNDEFINED = 0x7FFFFFFFFFFFFFFF
+# #1689: an NDI frame is placed by the timecode its sender stamped (the Program
+# frame's media-clock time, the same on the fill and the key), never by libNDI's
+# send-time `timestamp`, which moves with every send delay.
+NDI_FRAME_TIME = 'timecode'
 SUMMARY_FIELDS = ('maxLumaOutsideCounters', 'maxAlpha', 'maxAlphaInBounds', 'maxAlphaOutsideBounds')
 CAPTURE_SUFFIXES = ('.ndjson', '.bgra')
 EDGE_KINDS = ('show', 'hide', 'ftbOn', 'ftbOff')
@@ -504,11 +510,11 @@ def _load_capture(path, require_alpha, layout):
     for number, row in enumerate(rows):
         if row.get('index') != number:
             raise NotJudged(f'capture index out of order at line {number + 1}')
-        width, height, stamp = row.get('width'), row.get('height'), row.get('timestamp')
+        width, height, stamp = row.get('width'), row.get('height'), row.get(NDI_FRAME_TIME)
         if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
             raise NotJudged(f'frame {number} has no valid size')
         if not isinstance(stamp, int) or stamp == NDI_TIMESTAMP_UNDEFINED:
-            raise NotJudged(f'frame {number} has no sender timestamp, so it cannot be placed on the timeline')
+            raise NotJudged(f'frame {number} has no sender timecode, so it cannot be placed on the timeline')
         fourcc = row.get('fourcc')
         if fourcc not in ('BGRA', 'BGRX') or (require_alpha and fourcc != 'BGRA'):
             raise NotJudged(f'frame {number} arrived as {fourcc}; ' +
@@ -533,7 +539,7 @@ def open_bgra_capture(path, require_alpha=False):
         with open(raw_path, 'rb') as raw:
             for row in rows:
                 frame = raw.read(row['width'] * row['height'] * 4)
-                yield (row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND,
+                yield (row['index'], row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND,
                        BgraPixels(frame, row['width'], row['height']))
     return _capture_rate(rows), 'receiver metadata (frameRateN/D)', frames()
 
@@ -552,7 +558,7 @@ def open_summary_capture(path, require_alpha=False):
 
     def frames():
         for row in rows:
-            yield row['index'], row['timestamp'] / NDI_TICKS_PER_SECOND, FrameSummary(row, boxes)
+            yield row['index'], row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND, FrameSummary(row, boxes)
     return _capture_rate(rows), 'receiver metadata (frameRateN/D)', frames()
 
 

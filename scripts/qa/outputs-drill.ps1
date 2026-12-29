@@ -260,6 +260,11 @@ function Invoke-DrillFtbStep([string]$Kind) {
         if ($s.programBlackout -eq $false -and $opacity -lt 1) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
       }
       'hide' {
+        # #1689: the last snapshot frame with the title still on air and not exiting.
+        # Its exit starts after that frame, so it anchors the Hide edge (frameBefore is
+        # read before the request and also carries the action's round trip).
+        $title = Get-DrillFtbInstance $s $script:DrillFtbTitleRowId
+        if ($title -and (Test-DrillFtbInstanceOnProgram $title) -and [string]$title.visibility -ne 'exiting') { $obs.lastOnAirFrame = $frame }
         # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
         $left = @($s.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })
         if (-not $left.Count) { $obs.goneFrame = $frame; $done = $true }

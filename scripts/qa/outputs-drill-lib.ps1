@@ -800,7 +800,8 @@ function Get-DrillSampleRow {
     programEncoderPath = $(if ($s.recording.encoder -and $s.recording.encoder.PSObject.Properties['encoderPath']) { $s.recording.encoder.encoderPath } else { $null })
     iso = @($s.recording.streams | ForEach-Object { [ordered]@{ kind = $_.kind; sourceId = $_.sourceId; framesWritten = $_.framesWritten; encoderPath = $_.encoderPath
         isoIndex = $_.isoIndex; videoWorkUs = $_.videoWorkUs; muxVideoFrameCount = $_.muxVideoFrameCount; droppedFrames = $_.droppedFrames } })
-    senders = @($s.outputSenderSession.senders | ForEach-Object { [ordered]@{ destination = $_.destination; framesSent = $_.framesSent; programHeldFrames = $(if ($_.PSObject.Properties['programHeldFrames']) { $_.programHeldFrames } else { $null }); fps = $_.fps; retryCount = $_.retryCount; status = $_.status } })
+    senders = @($s.outputSenderSession.senders | ForEach-Object { [ordered]@{ destination = $_.destination; framesSent = $_.framesSent; programHeldFrames = $(if ($_.PSObject.Properties['programHeldFrames']) { $_.programHeldFrames } else { $null })
+        lastFrameNumber = $(if ($_.PSObject.Properties['lastFrameNumber']) { $_.lastFrameNumber } else { $null }); fps = $_.fps; retryCount = $_.retryCount; status = $_.status } })
     senderWarnings = @($s.outputSenderSession.warnings)
     virtualCamera = $(if ($s.PSObject.Properties['virtualCamera']) { [ordered]@{ status = $s.virtualCamera.status; framesPublished = $s.virtualCamera.framesPublished } } else { $null })
     sources = $Sources; checks = $Checks
@@ -1639,7 +1640,10 @@ function New-DrillFtbIntervals {
   #   ftbOn   seenFrame/seenOpacity: the first snapshot with the fade under way,
   #           oneFrame: the first snapshot reading programBlackoutOpacity 1;
   #   ftbOff  seenFrame/seenOpacity: the first snapshot with the fade back under way;
-  #   hide    goneFrame: the first snapshot with no drill graphic on Program.
+  #   hide    lastOnAirFrame: the last snapshot with the title on air and not
+  #           exiting (#1689; the exit starts after it, so the Hide edge sits there
+  #           when it is later than frameBefore); goneFrame: the first snapshot
+  #           with no drill graphic on Program.
   # A snapshot frame may trail the rendered frame by up to DrillFtbFrameMargin.
   # Windows (half-open, frame edges at half frames):
   #   graphicOn [Show, FTB on) and [FTB off, Hide), with the title's box;
@@ -1717,7 +1721,9 @@ function New-DrillFtbIntervals {
   $hide = $Actions['hide']
   if (-not (& $has $hide 'frameBefore')) { $problems.Add('Hide: not performed') }
   else {
-    $hideEdge = & $sec ([long]$hide.frameBefore + 0.5); & $edge $hideEdge 'hide'
+    $hideFrom = [long]$hide.frameBefore
+    if ((& $has $hide 'lastOnAirFrame') -and [long]$hide.lastOnAirFrame -gt $hideFrom) { $hideFrom = [long]$hide.lastOnAirFrame }
+    $hideEdge = & $sec ($hideFrom + 0.5); & $edge $hideEdge 'hide'
     if (-not (& $has $hide 'goneFrame')) { $problems.Add('Hide: the drill graphics never read hidden in a snapshot') }
     elseif (([long]$hide.goneFrame + $k - 1) / $Fps -ge $hideEdge + $cap) { $problems.Add("Hide: the exit may outlast the $cap s key transition (gone by frame <= $([long]$hide.goneFrame + $k))") }
   }

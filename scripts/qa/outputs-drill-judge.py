@@ -63,6 +63,11 @@ REQUIRED_FLAGS = ('programEncoderHardwareThroughout', 'remotes1080Throughout', '
 GRAPHICS_FTB_REQUIRED_FLAGS = ('ndiHealthyThroughout',)
 SCHEMA = 'outputs-drill-verdict-v3'
 NDI_TICKS_PER_SECOND = 10_000_000
+# #1689: NDI frames are placed by the timecode the sender stamps (the Program frame's
+# media-clock time in UTC since #1688; the key carries its fill frame's), never by
+# libNDI's send-time `timestamp`: a frame sent late after a stall sat 66-70 ms off the
+# frame clock and the FTB NDI rows could not be judged.
+NDI_FRAME_TIME = 'timecode'
 # The vcam has no full-frame capture. Coordinator ruling (Task 6.5 fix round 0):
 # its FTB row is judged from the receiver's --picture-points luma samples,
 # labelled SAMPLED, and a SAMPLED PASS counts toward the overall PASS.
@@ -321,18 +326,42 @@ def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
     return excused
 
 
+EDGE_SAMPLES = 10  # snapshots at each end of the window whose smallest gap is the floor
+
+
 def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     """#1674 (coordinator call): NDI is judged at the sender, not by a capture tool
     that cannot keep up at 4K. Over the measured interval the sender must send one
     frame per Program delivery (framesSent delta == programBuffer.deliveredTotal delta, which spans live resizes)
     and count every held repeat it sent (programHeldFrames delta ==
-    programBuffer.heldDeliveries delta). Both come from the same snapshots."""
-    rows = [r for r in samples if isinstance(r.get('qpc'), str) and start_qpc <= int(r['qpc']) <= end_qpc]
+    programBuffer.heldDeliveries delta). Both come from the same snapshots.
 
+    #1689: the NDI worker keeps up to 3 pending frames (#1688), so at any one snapshot
+    a delivery may still be in flight: delivered - framesSent jitters by a frame or
+    two and a delta between two single snapshots can read "missing 1" with nothing
+    lost. A lost frame raises that gap for good. So each gap is taken as its FLOOR
+    (its smallest value, where nothing was in flight) over EDGE_SAMPLES snapshots
+    OUTSIDE the measured interval: the lead-in just before its start and the
+    sampling tail just after its end. Every loss inside the interval then lies
+    between the two floors, wherever it falls (a floor taken inside the interval
+    misses a loss after that floor's minimum). The sender passes when the floor did
+    not move. A loss within the lead-in or the tail reads as missing too: loud, never
+    a silent pass. With no lead-in or no tail the row is NOT JUDGED.
+
+    Re-review of #1693: a window whose smallest gap still had a frame in flight would
+    read its floor too high (a lead-in sitting at 1 over a true 0 hides one loss). So a
+    floor is taken only from QUIESCENT snapshots, where the sender had sent the
+    delivered Program frame (lastFrameNumber >= programFrame.frameNumber, both in the
+    same snapshot): nothing was in flight, so that gap is the true floor. A window
+    without one is NOT JUDGED."""
     def sender(row):
         return next((x for x in (row.get('senders') or []) if x.get('destination') == destination), None)
 
-    rows = [r for r in rows if sender(r) and isinstance(r.get('programBuffer'), dict)]
+    usable = [r for r in samples if isinstance(r.get('qpc'), str) and sender(r) and isinstance(r.get('programBuffer'), dict)]
+    usable.sort(key=lambda r: int(r['qpc']))
+    rows = [r for r in usable if start_qpc <= int(r['qpc']) <= end_qpc]
+    lead = [r for r in usable if int(r['qpc']) < start_qpc][-EDGE_SAMPLES:]
+    tail = [r for r in usable if int(r['qpc']) > end_qpc][:EDGE_SAMPLES]
     if len(rows) < 2:
         return {'error': f'no {destination} sender in the measured samples'}
     a, b = rows[0], rows[-1]
@@ -340,19 +369,49 @@ def ndi_sender_verdict(samples, start_qpc, end_qpc, destination='ndi'):
     out = {'samples': len(rows),
            'framesSent': (sb.get('framesSent') or 0) - (sa.get('framesSent') or 0),
            'delivered': None}
-    totals = (a['programBuffer'].get('deliveredTotal'), b['programBuffer'].get('deliveredTotal'))
-    if not all(isinstance(v, int) for v in totals):
+    if not all(isinstance(r['programBuffer'].get('deliveredTotal'), int) for r in rows):
         out['error'] = 'the build does not report deliveredTotal (deliveries across live resizes)'
         return out
-    out['delivered'] = totals[1] - totals[0]
-    held = (sa.get('programHeldFrames'), sb.get('programHeldFrames'),
-            a['programBuffer'].get('heldDeliveries'), b['programBuffer'].get('heldDeliveries'))
-    if not all(isinstance(v, int) for v in held):
+    out['delivered'] = b['programBuffer']['deliveredTotal'] - a['programBuffer']['deliveredTotal']
+    if not all(isinstance(sender(r).get('programHeldFrames'), int) and
+               isinstance(r['programBuffer'].get('heldDeliveries'), int) for r in rows):
         out['error'] = 'the build does not report programHeldFrames / heldDeliveries'
         return out
-    out['senderHeld'] = held[1] - held[0]
-    out['bufferHeld'] = held[3] - held[2]
-    out['passed'] = out['framesSent'] == out['delivered'] and out['senderHeld'] == out['bufferHeld']
+    out['senderHeld'] = sb['programHeldFrames'] - sa['programHeldFrames']
+    out['bufferHeld'] = b['programBuffer']['heldDeliveries'] - a['programBuffer']['heldDeliveries']
+    if not lead or not tail:
+        out['error'] = (f"no {destination} snapshots {'before the measured start' if not lead else 'after the measured end'} "
+                        'to settle the in-flight gap')
+        return out
+    def quiescent(r):
+        sent_to, delivered = sender(r).get('lastFrameNumber'), ((r.get('snapshot') or {}).get('programFrame') or {}).get('frameNumber')
+        return isinstance(sent_to, (int, float)) and isinstance(delivered, (int, float)) and sent_to >= delivered
+
+    quiet_lead, quiet_tail = [r for r in lead if quiescent(r)], [r for r in tail if quiescent(r)]
+    if not quiet_lead or not quiet_tail:
+        out['error'] = (f"no quiescent {destination} snapshot (the delivered Program frame already sent) in the "
+                        f"{'lead-in' if not quiet_lead else 'tail'}, so its floor is not proven")
+        return out
+    edges = quiet_lead + quiet_tail
+    if not all(isinstance(r['programBuffer'].get('deliveredTotal'), int) and
+               isinstance(r['programBuffer'].get('heldDeliveries'), int) and
+               isinstance(sender(r).get('programHeldFrames'), int) for r in edges):
+        out['error'] = 'the lead-in or tail snapshots do not report deliveredTotal / heldDeliveries / programHeldFrames'
+        return out
+
+    def sent_gap(r):
+        return r['programBuffer']['deliveredTotal'] - (sender(r).get('framesSent') or 0)
+
+    def held_gap(r):
+        return r['programBuffer']['heldDeliveries'] - sender(r)['programHeldFrames']
+
+    out['leadSamples'], out['tailSamples'] = len(lead), len(tail)
+    out['leadQuiescent'], out['tailQuiescent'] = len(quiet_lead), len(quiet_tail)
+    out['missing'] = min(map(sent_gap, quiet_tail)) - min(map(sent_gap, quiet_lead))
+    out['uncountedHeld'] = min(map(held_gap, quiet_tail)) - min(map(held_gap, quiet_lead))
+    floor = min(map(sent_gap, quiet_lead))
+    out['inFlightMax'] = max(0, max(sent_gap(r) - floor for r in rows))
+    out['passed'] = out['missing'] == 0 and out['uncountedHeld'] == 0
     return out
 
 
@@ -360,11 +419,13 @@ def ndi_sender_row(verdict, proof):
     output = 'NDI Program (sender)'
     if not isinstance(verdict, dict) or 'passed' not in verdict:
         return not_judged(output, 'ndi-sender', (verdict or {}).get('error') or 'no sender evidence')
-    reason = (f"sent {verdict['framesSent']} of {verdict['delivered']} deliveries; held {verdict['senderHeld']} "
+    missing = verdict.get('missing', verdict['delivered'] - verdict['framesSent'])
+    reason = (f"{verdict['delivered'] - missing} of {verdict['delivered']} deliveries sent ({missing} missing; "
+              f"up to {verdict.get('inFlightMax', 0)} in flight at a snapshot); held {verdict['senderHeld']} "
               f"counted by the sender, {verdict['bufferHeld']} delivered as held")
     row = {'output': output, 'kind': 'ndi-sender', 'sourceId': None, 'status': PASS if verdict['passed'] else FAIL,
-           'expected': verdict['delivered'], 'decoded': verdict['framesSent'],
-           'missing': verdict['delivered'] - verdict['framesSent'], 'repeated': None, 'reordered': None,
+           'expected': verdict['delivered'], 'decoded': verdict['delivered'] - missing,
+           'missing': missing, 'repeated': None, 'reordered': None,
            'invalid': None, 'reason': reason, 'proof': proof}
     if verdict['senderHeld']:
         row['held'] = verdict['senderHeld']
@@ -651,10 +712,9 @@ FIT_MARGIN_SECONDS = 5   # the NDI clock fit spans the graphics timeline plus th
 def fit_span(intervals):
     """(start, end) frame-clock seconds the NDI clock offset is fitted over: the first
     edge minus 5 s to the last window end plus 5 s (Task 6.5 fix round 3). The core's
-    NDI frames are stamped from the system clock when sent (timestamp 0 in
-    NdiOutputSenderAdapter.cpp), so a fit over a whole run would also carry
-    unrelated stalls and system-clock rate drift; only the span the windows sit in
-    places the FTB rows."""
+    NDI frame timecodes are the frame's media clock (steady) carried into UTC, so a
+    fit over a whole run would also carry steady/system clock rate drift; only the
+    span the windows sit in places the FTB rows."""
     starts = [edge['at'] for edge in intervals.get('edges', [])] or \
         [w['start'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
     ends = [w['end'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
@@ -667,12 +727,21 @@ def ndi_clock_offset(rows, fps, span=None):
     """Place an NDI Program capture on the frame clock, or raise ValueError.
 
     Returns {offsetSeconds, maxDeviationMs, worstFrame, frames, span}. The offset is the
-    median of identity / fps - timestamp / 1e7 over the decoded frames whose frame-clock
+    median of identity / fps - timecode / 1e7 over the decoded frames whose frame-clock
     time lies in `span` (fit_span; every frame when None). A frame deviating by more than
-    half a frame period means the sender timestamps do not follow the frames there, and
+    half a frame period means the sender timecodes do not follow the frames there, and
     nothing is placed: the error names that frame. The identity row never uses this."""
-    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row['timestamp'] / NDI_TICKS_PER_SECOND) for row in rows
-             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get('timestamp'), int)
+    # A counted held repeat (a canvas switch, #1674) carries the held frame's identity at
+    # its OWN slot's timecode, so only the first row of each identity is a frame-clock
+    # point; the repeats would read 16.7, 33.3 ... ms off (#1689 drill, frame 9386).
+    first_rows, previous = [], None
+    for row in rows:
+        identity = row.get('qaIdentity')
+        if isinstance(identity, int) and identity != previous:
+            first_rows.append(row)
+        previous = identity if isinstance(identity, int) else previous
+    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row[NDI_FRAME_TIME] / NDI_TICKS_PER_SECOND) for row in first_rows
+             if isinstance(row.get(NDI_FRAME_TIME), int)
              and (span is None or span[0] <= row['qaIdentity'] / fps <= span[1])]
     where = '' if span is None else f' in the fitted span {span[0]:.3f}..{span[1]:.3f} s'
     if len(pairs) < 2:
@@ -681,10 +750,29 @@ def ndi_clock_offset(rows, fps, span=None):
     worst_frame, worst = max(((identity, abs(value - middle)) for identity, value in pairs), key=lambda item: item[1])
     deviation = round(worst * 1000, 3)
     if deviation > 500 / fps:
-        raise ValueError(f'NDI Program timestamps deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
+        raise ValueError(f'NDI Program timecodes deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
                          f'{where} (more than half a frame at {fps} fps)')
     return {'offsetSeconds': middle, 'maxDeviationMs': deviation, 'worstFrame': worst_frame, 'frames': len(pairs),
             'span': None if span is None else [round(span[0], 6), round(span[1], 6)]}
+
+
+def key_on_program_frames(program_rows, key_rows):
+    """None when every key frame's timecode is one of the Program capture's frame
+    timecodes (over the span both captures cover), else the reason the key cannot be
+    placed with the Program offset. The key carries its fill frame's timecode
+    (#1688 follow-up); a key stamped at send time drifts against the fill."""
+    program = {row[NDI_FRAME_TIME] for row in program_rows if isinstance(row.get(NDI_FRAME_TIME), int)}
+    if not program:
+        return 'the NDI Program capture has no frame timecodes'
+    low, high = min(program), max(program)
+    inside = [row for row in key_rows if isinstance(row.get(NDI_FRAME_TIME), int) and low <= row[NDI_FRAME_TIME] <= high]
+    off = [row for row in inside if row[NDI_FRAME_TIME] not in program]
+    if not inside:
+        return 'the NDI key capture shares no time span with the NDI Program capture'
+    if off:
+        return (f'{len(off)} of {len(inside)} NDI key timecodes are not NDI Program frame times (first at key frame '
+                f"{off[0].get('index')}): the key is not stamped with its fill frame's timecode")
+    return None
 
 
 def video_counter_offset(path, fps, ffmpeg, ffprobe, decode_rows, frames=OFFSET_PROBE_FRAMES):
@@ -879,10 +967,19 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
         try:
             # Fitted over the graphics timeline span only; the identity row (above) needs no clock fit.
             fit = ndi_clock_offset(loaded['program'][1], fps, fit_span(intervals))
-            # Same sender clock, frame-matched key sent on the same Program tick.
-            offsets['NDI Program'] = offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            # The key carries its fill frame's timecode: the Program offset places it too,
+            # once every key timecode is shown to be a Program frame time.
+            offsets['NDI Program'] = fit['offsetSeconds']
             supplementary['clockOffsets']['NDI Program'] = fit
             programs.append(('NDI Program', str(captures['program'])))
+            if 'key' in loaded:
+                off_program = key_on_program_frames(loaded['program'][1], loaded['key'][1])
+                if off_program:
+                    excluded[KEY_OUTPUT] = 'cannot place the key on the frame clock: ' + off_program
+                else:
+                    offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            else:
+                offsets[KEY_OUTPUT] = fit['offsetSeconds']
         except ValueError as error:
             excluded['NDI Program'] = str(error)
             excluded[KEY_OUTPUT] = 'cannot place the key on the frame clock: ' + str(error)
