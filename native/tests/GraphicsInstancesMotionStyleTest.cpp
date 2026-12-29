@@ -394,6 +394,9 @@ TEST(GraphicsInstancesMotionStyle, SnapshotPublishesTheFrameTheExitStarted) {
   f.ready("lt");
   ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
   f.composed("lt");
+  // Past the 450 ms entrance and held there: on air, and the exit below stays under way (500 ms).
+  f.now = 10000;
+  f.state.observe(ProgramFrame{});
   // The compositor names the Program revision it drew; the Hide below must not change it.
   const auto shownRevision = uint64_t(rowFor(f.state, "lt")->getNumber("programRevision"));
   ASSERT_GT(shownRevision, 0u);
