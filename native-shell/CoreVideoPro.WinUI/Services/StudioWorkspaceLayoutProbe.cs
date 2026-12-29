@@ -32,9 +32,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             window.Content = page;
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
             window.AppWindow.Show(false);
-            var watch = Stopwatch.StartNew();
-            while (!page.IsLoaded && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
-            if (!page.IsLoaded) throw new InvalidOperationException("Studio did not load");
+            await ProbeWaits.UntilAsync(() => page.IsLoaded, "Studio to load", retrigger: page.UpdateLayout);
             if (Math.Abs(page.XamlRoot.RasterizationScale-1)>0.001) throw new InvalidOperationException("Studio fit qualification requires 100% scaling; observed " + page.XamlRoot.RasterizationScale);
             var failures = new List<string>();
             var metrics = new List<object>();
@@ -339,8 +337,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 Microsoft.UI.Xaml.Controls.ContentDialog? FindEditor() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen)
                     .Select(popup => popup.Child).Where(child => child is not null).SelectMany(child => Descendants(child).Prepend(child)).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>()
                     .FirstOrDefault(d => d.Title as string == "Edit Shot Layout");
-                var editorWatch = Stopwatch.StartNew();
-                while (FindEditor() is not { IsLoaded: true } && editorWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                await ProbeWaits.SettlesAsync(() => FindEditor() is { IsLoaded: true }, ProbeWaits.DefaultTimeout);
                 var editor = FindEditor();
                 if (editor is null) failures.Add($"{check}: Edit layout… did not open the editor dialog");
                 else
@@ -350,8 +347,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                     if (picker is null) failures.Add($"{check}: the editor has no layout picker");
                     else if (picker.SelectedIndex != expectIndex) failures.Add($"{check}: the picker is on index {picker.SelectedIndex}, expected {expectIndex} (Two-up)");
                     editor.Hide();
-                    editorWatch.Restart();
-                    while (FindEditor() is not null && editorWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                    await ProbeWaits.SettlesAsync(() => FindEditor() is null, ProbeWaits.DefaultTimeout);
                 }
                 cardFlyout.Hide();
                 await Task.Delay(150); page.UpdateLayout();
@@ -426,8 +422,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 {
                     var programBefore = studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).ToArray();
                     new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(approve).Invoke();
-                    var watch = System.Diagnostics.Stopwatch.StartNew();
-                    while (playout.ApprovedQuestions == 0 && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
+                    await ProbeWaits.SettlesAsync(() => playout.ApprovedQuestions != 0, ProbeWaits.DefaultTimeout);
                     await Task.Delay(200); page.UpdateLayout();
                     var row = playout.Row("rail-qa");
                     var name = row is not null && row.Fields.TryGetValue("name", out var value) ? value.GetString() : null;
@@ -510,8 +505,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             async Task CancelAndCheck(string path, bool screenshot)
             {
                 var before = OnAirIds(); var statusBefore = studio.GraphicsPlayoutStatus;
-                var watch = Stopwatch.StartNew();
-                while (FindConfirm() is not { IsLoaded: true } && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                await ProbeWaits.SettlesAsync(() => FindConfirm() is { IsLoaded: true }, ProbeWaits.DefaultTimeout);
                 var dialog = FindConfirm();
                 if (dialog is null) { failures.Add($"clear-all-asks-first: {path} did not open the confirmation dialog"); return; }
                 dialog.UpdateLayout();
@@ -521,8 +515,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 var cancel = Descendants(dialog).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.Content as string == GraphicsOperateWords.Cancel);
                 if (cancel is null) { failures.Add($"clear-all-asks-first: {path} dialog has no Cancel"); return; }
                 new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(cancel).Invoke();
-                watch.Restart();
-                while ((FindConfirm() is not null || GraphicsConfirm.IsOpen) && watch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                await ProbeWaits.SettlesAsync(() => FindConfirm() is null && !GraphicsConfirm.IsOpen, ProbeWaits.DefaultTimeout);
                 await Task.Delay(150); page.UpdateLayout();
                 if (FindConfirm() is not null) failures.Add($"clear-all-asks-first: {path} dialog stayed open after Cancel");
                 if (!OnAirIds().SequenceEqual(before) || before.Length == 0) failures.Add($"clear-all-asks-first: {path} Cancel changed Program ([{string.Join(", ", before)}] -> [{string.Join(", ", OnAirIds())}])");
@@ -538,8 +531,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             var operatorPath = GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
             // clear-all-blocked-says-so (P1 final review triage): a second Clear all while a dialog is open is never silent.
             {
-                var openWatch = Stopwatch.StartNew();
-                while (!GraphicsConfirm.IsOpen && openWatch.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(30);
+                await ProbeWaits.SettlesAsync(() => GraphicsConfirm.IsOpen, ProbeWaits.DefaultTimeout);
                 var blocked = await GraphicsPlayoutActions.InvokeFromOperatorAsync(studio, page.XamlRoot, GraphicsPlayoutActions.PlayOutAll);
                 var expected = GraphicsConfirm.BlockedReason("hide all");
                 if (blocked.Ok || blocked.Error != expected) failures.Add($"clear-all-blocked-says-so: Clear all with a dialog open answered ok={blocked.Ok} '{blocked.Error}', expected '{expected}'");
@@ -632,8 +624,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             {
                 if (tile.ToggleState != Microsoft.UI.Xaml.Automation.ToggleState.On) failures.Add($"{check}: the on-air Headline tile does not read on Program (precondition)");
                 tile.Focus(FocusState.Programmatic);
-                var focusWatch = Stopwatch.StartNew();
-                while (tile.FocusState == FocusState.Unfocused && focusWatch.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(30);
+                await ProbeWaits.SettlesAsync(() => tile.FocusState != FocusState.Unfocused, retrigger: () => tile.Focus(FocusState.Programmatic));
                 if (tile.FocusState == FocusState.Unfocused) failures.Add($"{check}: the Headline tile could not take focus (precondition)");
                 var elements = tile.ElementsForProbe.ToArray(); var chipBuilds = onAirStrip.ChipBuildsForProbe;
                 bool StillFocused() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(page.XamlRoot), tile) && Visible(tile);
@@ -1204,8 +1195,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                     await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-scene-badges-not-in-slides.png"));
                     checks.Add($"{check}: a row tied 'All except' a scene wears the badge 'not in Slides' with the live scene name");
                     const string rename = "scene-rename-refreshes-tie-names";
-                    var deadline = Stopwatch.StartNew();
-                    while (deadline.Elapsed < TimeSpan.FromSeconds(5) && studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-plain").SceneTies?.Scenes[0].SceneName != "Slides") await Task.Delay(50);
+                    await ProbeWaits.SettlesAsync(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-plain").SceneTies?.Scenes[0].SceneName == "Slides", ProbeWaits.DefaultTimeout);
                     var stored = studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-plain").SceneTies?.Scenes[0].SceneName;
                     if (stored != "Slides") failures.Add($"{rename}: the row's stored scene name is '{stored}' after the rename, expected 'Slides'");
                     if (studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-headline").SceneTies?.Scenes[0].SceneName != "Interview") failures.Add($"{rename}: a rename of another scene changed the Headline tie's name");
@@ -1219,9 +1209,8 @@ internal static partial class StudioWorkspaceLayoutProbe
                     studio.SelectSceneCommand.Execute("panel");
                     await Task.Delay(150);
                     studio.UpdateSceneCommand.Execute("Panel desk");
-                    var wait = Stopwatch.StartNew();
                     string? Stored() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "slots-sponsor").SceneTies?.Scenes.FirstOrDefault(x => x.SceneId == "panel")?.SceneName;
-                    while (wait.Elapsed < TimeSpan.FromSeconds(5) && Stored() != "Panel desk") await Task.Delay(50);
+                    await ProbeWaits.SettlesAsync(() => Stored() == "Panel desk", ProbeWaits.DefaultTimeout);
                     if (Stored() != "Panel desk") failures.Add($"{check}: the row's stored name for the panel scene is '{Stored()}' after a Scene Builder rename, expected 'Panel desk'");
                     if (studio.ActiveSceneId != tieProgram) failures.Add($"{check}: the rename changed Program");
                     studio.SelectSceneCommand.Execute(builderPreviewBefore);
@@ -1286,13 +1275,24 @@ internal static partial class StudioWorkspaceLayoutProbe
                         || !await studio.GraphicsLibrary.SaveRowTiesAsync("logo", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] }))
                         failures.Add($"{check}: could not seed the Logo row: {studio.GraphicsLibrary.Status}");
                     await Task.Delay(200);
-                    var sceneButton = Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout);
+                    // #1704: the rail virtualizes; open the menu on Interview's realized row only (ProbeRail).
+                    Microsoft.UI.Xaml.Controls.Button? InterviewRow() => ProbeRail.SceneButton(page, [.. studio.SceneItems.Select(item => item.Id)], "interview");
+                    var sceneButton = InterviewRow();
                     if (sceneButton is null) failures.Add($"{check}: the Interview scene button has no menu");
                     else
                     {
-                        var flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Interview scene menu", () => Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>()
-                            .FirstOrDefault(b => b.CommandParameter as string == "interview" && b.ContextFlyout is Microsoft.UI.Xaml.Controls.MenuFlyout),
-                            f => f.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene") is { IsLoaded: true });
+                        Microsoft.UI.Xaml.Controls.MenuFlyout flyout;
+                        // #1704: the menu counts only if Interview's row still owns it once open (a recycled row built another scene's menu).
+                        for (var attempt = 1; ; attempt++)
+                        {
+                            flyout = await ProbeMenus.OpenContextMenuAsync($"{check}: Interview scene menu", InterviewRow,
+                                f => f.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene") is { IsLoaded: true });
+                            if (ReferenceEquals(InterviewRow()?.ContextFlyout, flyout) || attempt == 3) break;
+                            flyout.Hide();
+                            await Task.Delay(150);
+                        }
+                        if (!ReferenceEquals(InterviewRow()?.ContextFlyout, flyout))
+                            failures.Add($"{check}: Interview's rail row was recycled while its menu opened, 3 times; rail [{ProbeRail.Describe(page)}]");
                         var sub = flyout.Items.OfType<Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem>().FirstOrDefault(i => i.Text == "Graphics tied to this scene");
                         if (sub is null) failures.Add($"{check}: the Interview scene menu has no 'Graphics tied to this scene' submenu (items: {string.Join(" | ", flyout.Items.Select(i => (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase)?.GetType().Name + ":" + (i as Microsoft.UI.Xaml.Controls.MenuFlyoutItem)?.Text))})");
                         else
@@ -1312,8 +1312,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                             {
                                 var tabBefore = studio.ActiveTab;
                                 ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(logoItem).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
-                                var edit = Stopwatch.StartNew();
-                                while (edit.Elapsed < TimeSpan.FromSeconds(8) && !(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Overlays && studio.GraphicsMode == StudioViewModel.GraphicsModeManage)) await Task.Delay(50);
+                                await ProbeWaits.SettlesAsync(() => studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Overlays && studio.GraphicsMode == StudioViewModel.GraphicsModeManage, ProbeWaits.DefaultTimeout);
                                 if (studio.ActiveTab != CoreVideoPro.WinUI.Models.StudioTab.Overlays || studio.GraphicsMode != StudioViewModel.GraphicsModeManage)
                                     failures.Add($"{check}: choosing 'Logo…' did not open Graphics, Manage (tab {studio.ActiveTab}, mode {studio.GraphicsMode}; was {tabBefore})");
                                 if (studio.ActiveSceneId != tieProgram) failures.Add($"{check}: the Edit jump changed Program");

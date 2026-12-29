@@ -194,16 +194,9 @@ internal static class SceneOrderIntegrationProbe
     }
 
     /// <summary>Waits at most 10 s for <paramref name="ready"/>; a stall fails naming the step and what was seen.</summary>
-    private static async Task Eventually(Func<bool> ready, string step, Func<string>? seen = null)
-    {
-        var watch = Stopwatch.StartNew();
-        while (!ready())
-        {
-            if (watch.Elapsed > TimeSpan.FromSeconds(10))
-                throw new InvalidOperationException($"Scene reorder probe timed out after 10 s waiting for {step}" + (seen is null ? "" : $"; saw {seen()}"));
-            await Task.Delay(20);
-        }
-    }
+    private static Task Eventually(Func<bool> ready, string step, Func<string>? seen = null,
+        [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, "scene reorder: " + step, seen, file: file, line: line);
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 

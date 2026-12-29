@@ -173,8 +173,9 @@ internal static class SourcesWorkspaceIntegrationProbe
     private static void InvokeChoice(MenuFlyoutItem item) =>
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)).Invoke();
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-    private static async Task Eventually(Func<bool> condition)
-    { var timer = Stopwatch.StartNew(); while (!condition()) { if (timer.ElapsedMilliseconds > 5000) throw new InvalidOperationException("Sources integration condition timed out"); await Task.Delay(20); } }
+    // #1661: bounded, and a stall names the probe line and the condition (ProbeWaits).
+    private static Task Eventually(Func<bool> ready, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ready))] string condition = "", [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) =>
+        ProbeWaits.UntilAsync(ready, condition: "Sources workspace: " + condition, file: file, line: line);
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     { for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) { var child = VisualTreeHelper.GetChild(root, i); yield return child; foreach (var item in Descendants(child)) yield return item; } }

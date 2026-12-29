@@ -150,8 +150,10 @@ Shift+F10 has two probe checks:
 - `shift-f10-opens-no-xaml-declared-menu` works on three owners: the scene rail button, a Scenes list row (focused through its
   `ListViewItem`) and an Audio channel button. For each one it first opens the menu normally, to prove it has items. Then it
   runs the root handler and asks the owner's XAML-declared `ContextFlyout` to open with `ShowAt`. That is what a keyboard
-  `ContextRequested` would do if the platform raised one anyway. Nothing may open. Once the press is over, the menu must open
-  normally again.
+  `ContextRequested` would do if the platform raised one anyway. Nothing may open. A `ShowAt` can be dropped while the control
+  menu is still closing. `Opening` then never runs, and the control open's items stay behind, which used to read as "opened"
+  (`open False, items 4` on CI). So the check re-sends only that `ShowAt`, each time inside a fresh press, until `Opening` has
+  run once, for at most 5 s. Then the menu must be closed and empty. Once the press is over, the menu must open normally again.
 
 The `PreviewKeyDown` wiring itself is exercised only by a real key press (owner acceptance). Also probed:
 `manage-row-has-the-row-menu`, `edit-graphic-row-focuses-the-card-not-a-reorder-or-remove-button`,
@@ -164,8 +166,38 @@ redirects the owner's preference files so a probe never modifies them: `COREVIDE
 `ShowAt` can be dropped: a previous popup is still closing, a list recycled the owner between lookups, or the owner is not
 loaded yet. CI hit this as "menu did not open after 'Cue'" (#1646) and as the scene reorder probe timeout (#1624).
 `ProbeMenus` takes a function that finds the owner, looks it up again on every attempt, re-shows the menu once a second for
-at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The one bare
-`ShowAt` left on purpose is the Shift+F10 check above, which proves a menu does not open.
+at most 8 s, and then fails with the attempts, the time and what it last saw (owner loaded, menu open, items). The only
+`ShowAt` outside `ProbeMenus` is the Shift+F10 check above, which proves a menu does not open. It re-sends a dropped
+`ShowAt` until `Opening` has run.
+
+**A scene's button on the Studio rail (#1704).** The rail (`SceneRailRepeater`) is a virtualizing `ItemsRepeater`. A row
+scrolled out of view is recycled, and its button stays in the visual tree with its last scene id until the repeater gives it
+a new row. A plain tree search for `CommandParameter == sceneId` can return that pooled button, and its menu is then built
+for whichever scene the repeater gives it next. On a PC whose rail realized rows 0-5 only, the on-air scene (row 6) had no
+realized row. The scene naming probe read row 5's menu and reported the on-air scene's Remove… as enabled. The product's
+refusal was correct, and an operator cannot open a pooled row. Probes find rail buttons through `Services/ProbeRail.SceneButton`:
+it realizes the scene's row with `GetOrCreateElement`, scrolls it into view, and returns the button only while the repeater
+still maps that row to the scene's index. The scene naming, edit navigation and Studio probes use it. Once a menu is open,
+each of them checks that the owner, looked up again, still owns that menu, and retries up to 3 times. A failure prints the
+rail's `sceneId@index` map (`ProbeRail.Describe`, -1 for a pooled button). In the edit navigation probe the ownership
+check covers every owner `OpenOwnerMenu` opens.
+
+**Every other probe wait (#1661).** The probes' wait helpers (`Eventually`, `Settles` and the inline stopwatch loops in the
+operator-settings, Studio, Graphics, Account, Comms, Settings-nav, Sources, Scene Builder, scene naming, scene order and
+source-grade probes) all go through `Services/ProbeWaits`:
+
+- `UntilAsync` waits up to 20 s by default (30 s for the grade probe) and throws `ProbeTimeoutException`, which is an
+  `InvalidOperationException`. The message gives the probe file and line, the step or the condition's source text, the time
+  waited, what it saw, and how many times it re-triggered.
+- `SettlesAsync` is the bool form, for a caller that writes its own failure line. It waits 8 s by default.
+- `FocusAsync` gives an element focus and asks again once a second until the element really holds it.
+
+Only a dropped trigger is re-triggered: a focus request or a layout pass. The product behaviour under test is never
+re-triggered, such as focus returning to an owner after a menu closes, or a navigation result. Those waits only wait longer
+and report. #1661 was the old single-shot Sources row menu wait on a branch from before #1651.
+
+The timing and pixel probes keep their own tight loops (`DesignerPreviewProbe`, `SourceInspectVideoProbe`,
+`GraphicsAcceptanceProbe`, `AudioMeterStressProbe`), because they measure time.
 
 ## Unverified until the owner checks
 
