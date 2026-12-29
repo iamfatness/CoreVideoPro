@@ -116,7 +116,16 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   remained timing-sensitive; the Windows bitstream writer now runs separately
   from the MFT event loop, with a queue bounded to 60 chunks / 2 MiB (plus one
   in-flight chunk). Queue overflow or a broken pipe fails the sender for supervisor
-  recovery; stop cancels pending writes and joins the worker before closing stdin.
+  recovery. **A stream stop drains (#1707):** the encoder is joined, then the writer
+  finishes every unit already queued, each written whole, within 400 ms; only past
+  that is the write cancelled. Then stdin closes and FFmpeg gets until 1 s from the
+  stop to flush its muxer and transport (SRT URLs carry `linger=1`: `transtype=live`
+  otherwise sets linger 0 and the close dropped the unsent send buffer, the partial
+  last frame of the #1703 drill). Each stop of a running stream publishes `lastStop`
+  on its sender (`videoUnitsWritten`, `queuedChunksDiscarded`, `drainTimedOut`,
+  `ffmpegTerminated`, `stopMs`) and logs one `[stream-stop]` line; a stop that could
+  not flush says `TIMED-OUT` / `ENDED-BEFORE-FLUSH`. A failure or restart stops the
+  same way, still inside the 2 s Stop contract with a wedged pipe.
   The asynchronous MFT retains each NeedInput credit across missing-frame and
   keyed-mutex timeouts until ProcessInput succeeds, and consumes one output per
   HaveOutput event. Discarding input credits can leave a healthy-looking encoder
@@ -473,7 +482,8 @@ Three lessons, all measured:
   it is the transferable part.
   [#604](https://github.com/iamfatness/CoreVideoPro/issues/604) is FIXED (#689:
   `retireFfmpegChild` waits 500 ms, then TerminateProcess and waits for the process
-  object, and a start refuses while an unconfirmed child lives). **#708 (2026-09-30):
+  object, and a start refuses while an unconfirmed child lives; since #1707 the
+  stream sender gives FFmpeg until 1 s from the stop to exit on its own first). **#708 (2026-09-30):
   the "child still alive 20 s after Stop" that outlived #689 was the HARNESS.**
   `validate-gpu-encode`, `validate-hls-output` and `validate-srt-output` sent
   `stop-program-output`, a command the core does not implement: `[cmd] rejected unknown

@@ -3577,9 +3577,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 
   // #1707: a stop flushes before it closes. The bounds keep the 2 s Stop
   // contract with a wedged pipe or an FFmpeg that ignores EOF (drain 400 ms,
-  // FFmpeg's flush and SRT linger until 1.2 s from the stop, then it is ended).
+  // FFmpeg's flush and SRT linger until 1 s from the stop, then it is ended). A
+  // drain that timed out means the pipe is wedged: FFmpeg gets the old 500 ms.
   static constexpr auto kStopDrainBudget = std::chrono::milliseconds(400);
-  static constexpr auto kStopFlushDeadline = std::chrono::milliseconds(1200);
+  static constexpr auto kStopFlushDeadline = std::chrono::milliseconds(1000);
+  static constexpr auto kWedgedStopGrace = std::chrono::milliseconds(500);
 
   void stopFfmpegProcess() {
     audioStartupPacketsToDrop_ = 3;
@@ -3594,6 +3596,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const int64_t unitsWritten = gpuRun ? muxVideoPackets_.load(std::memory_order_relaxed) : sender_.framesSent;
     bool ffmpegTerminated = false;
     const auto encoderStopped = std::chrono::steady_clock::now();
+    const auto flushDeadline = writer.drainTimedOut ? encoderStopped + kWedgedStopGrace
+                                                    : (std::max)(encoderStopped + std::chrono::milliseconds(200),
+                                                                 stopStarted + kStopFlushDeadline);
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
 #if defined(_WIN32)
@@ -3616,7 +3621,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // #1707: stdin is closed: FFmpeg flushes its muxer and closes the transport
       // (SRT waits for its unsent data: linger). Give it until the flush deadline.
       const auto flushLeft = std::chrono::duration_cast<std::chrono::milliseconds>(
-          stopStarted + kStopFlushDeadline - std::chrono::steady_clock::now());
+          flushDeadline - std::chrono::steady_clock::now());
       const DWORD graceful = ::WaitForSingleObject(
           process, static_cast<DWORD>((std::max)(int64_t{50}, static_cast<int64_t>(flushLeft.count()))));
       ffmpegTerminated = graceful != WAIT_OBJECT_0;
@@ -3654,7 +3659,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // sleep overshoots, and the count-based loop stretched this grace to 1.5-2 s
       // on CI runners (Stop measured 2.7 and 3.3 s against its 2 s contract).
       // #1707: until the flush deadline (FFmpeg's mux flush and SRT linger).
-      const auto eofDeadline = (std::max)(encoderStopped + std::chrono::milliseconds(200), stopStarted + kStopFlushDeadline);
+      const auto eofDeadline = flushDeadline;
       for (;;) {
         const pid_t result = ::waitpid(stopping, &status, WNOHANG);
         if (result == stopping || result < 0) {
