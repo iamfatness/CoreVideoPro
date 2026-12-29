@@ -163,9 +163,15 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   Program audio the sender used to give FFmpeg `-re -f lavfi -i anullsrc`. That
   input never ends, so FFmpeg never reached EOF, never flushed, and was ended at
   the deadline at every stop (`ENDED-BEFORE-FLUSH`). The sender now opens the
-  same PCM input as real audio (2 ch, 48 kHz f32le). It writes zeros there paced
-  by the wall clock from the first picture written (`writeSilentStreamAudio`, at
-  most 200 ms per call), and closes it at the stop. `muxInput` is `silent-pcm`,
+  same PCM input as real audio (2 ch, 48 kHz f32le). It writes zeros there for
+  the video written so far: on the GPU path the written pictures' encoder
+  timeline, on the raw path the frames written at the stream fps. Paced by the
+  video and not a clock, the silence cannot drift from it however long the show
+  runs (`SilentStreamAudio.h`; at most 200 ms per call). The pipe closes at the
+  stop. Only that silence enters the pipe: Program PCM that arrives meanwhile (with
+  `COREVIDEO_RTMP_DISABLE_REAL_AUDIO=1`, or before the restart below) is not
+  written. Program audio appearing mid-stream restarts FFmpeg, because the audio
+  input is part of its argument list; it is not a live switch. `muxInput` is `silent-pcm`,
   and the send proof's `audioInput` says `silent-pcm`. On POSIX that pipe is
   non-blocking, so an FFmpeg that stops reading drops silence and never stalls
   `sync()`. The argument builder keeps its `anullsrc` fallback for a caller with

@@ -23,6 +23,7 @@
 #include "modules/FfmpegSenderDiagnostics.h"
 #include "modules/FfmpegChildRetirement.h"
 #include "modules/SrtFfmpegArgs.h"
+#include "modules/SilentStreamAudio.h"
 
 #include <algorithm>
 #include <array>
@@ -1702,24 +1703,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     return silentAudioForProcess_ || !activeAudioPresent_ ? 48000 : activeAudioSampleRate_;
   }
 
-  // #1708: the silent stream's audio. Writes zeros up to the wall-clock time
-  // since the first picture reached FFmpeg (the same start the Program PCM
-  // waits for), at most 200 ms per call, through the PCM writer.
+  // #1708: the silent stream's audio. Writes zeros for the VIDEO WRITTEN so far
+  // (the GPU path: the written pictures' encoder timeline, first PTS to last PTS
+  // + duration; the raw path: frames written at the stream fps), at most 200 ms
+  // per call, through the PCM writer. Paced by the video, not a clock, it cannot
+  // drift from it (SilentStreamAudio.h).
   void writeSilentStreamAudio() {
     if (!silentAudioForProcess_ || !ffmpegRunning_) return;
-    if (corevideo::core::holdGpuStreamAudio(useGpuDirect_, firstBitstreamToFfmpeg_.load(std::memory_order_acquire)))
-      return;
-    if (!useGpuDirect_ && !hasWrittenVideo_) return;
-    const auto now = std::chrono::steady_clock::now();
-    if (!silentAudioClockStarted_) {
-      silentAudioClockStarted_ = true;
-      silentAudioClockStart_ = now;
+    int64_t videoDuration100ns = 0;
+    if (useGpuDirect_) {
+      const int64_t first = silentVideoFirstPts100ns_.load(std::memory_order_acquire);
+      if (first < 0) return;
+      videoDuration100ns = silentVideoEndPts100ns_.load(std::memory_order_acquire) - first;
+    } else {
+      videoDuration100ns = SilentStreamAudio::rawVideoDuration100ns(sender_.framesSent, activeFps_);
     }
-    const int64_t due = std::chrono::duration_cast<std::chrono::microseconds>(now - silentAudioClockStart_).count() *
-                        48 / 1000;
-    const int64_t frames = (std::min)(due - silentSamplesWritten_, int64_t{9600});
+    const int64_t frames = SilentStreamAudio::framesDue(videoDuration100ns, silentSamplesWritten_);
     if (frames <= 0) return;
-    silenceBuffer_.assign(static_cast<size_t>(frames) * 2u, 0.0f);
+    silenceBuffer_.assign(static_cast<size_t>(frames) * SilentStreamAudio::kChannels, 0.0f);
     pendingAudioPcm_ = &silenceBuffer_;
     writeAudioToFfmpeg();
     pendingAudioPcm_ = nullptr;
@@ -1963,7 +1964,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // never ended, so FFmpeg never flushed and was ended at every stop.
     silentAudioForProcess_ = !realAudioEnabledForProcess();
     silentSamplesWritten_ = 0;
-    silentAudioClockStarted_ = false;
+    silentVideoFirstPts100ns_.store(-1, std::memory_order_relaxed);
+    silentVideoEndPts100ns_.store(0, std::memory_order_relaxed);
     muxInputMode_ = unifiedTsInput_ ? "unified-ts"
         : silentAudioForProcess_ ? "silent-pcm"
         : useGpuDirect_ ? "two-input" : "raw-fallback";
@@ -3283,6 +3285,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     muxRateWindow_ = observeMuxInputWrite(muxRateWindow_, writtenAtMs, payloadBytes);
     muxVideoPayloadBytes_.fetch_add(payloadBytes, std::memory_order_relaxed);
     muxVideoPackets_.fetch_add(1, std::memory_order_relaxed);
+    if (metadata && metadata->timingValid) {
+      // #1708: the silent stream's silence follows this timeline.
+      const int64_t step = metadata->duration100ns > 0 ? metadata->duration100ns
+                                                       : 10'000'000 / (std::max)(1, activeFps_);
+      int64_t expected = -1;
+      silentVideoFirstPts100ns_.compare_exchange_strong(expected, metadata->pts100ns, std::memory_order_acq_rel);
+      silentVideoEndPts100ns_.store(
+          (std::max)(silentVideoEndPts100ns_.load(std::memory_order_relaxed), metadata->pts100ns + step),
+          std::memory_order_release);
+    }
     muxVideoMbps_.store(muxRateWindow_.videoMbps, std::memory_order_relaxed);
     muxVideoFps_.store(muxRateWindow_.videoFps, std::memory_order_relaxed);
     muxVideoLastWriteMs_.store(writtenAtMs, std::memory_order_release);
@@ -3489,6 +3501,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if ((!activeAudioPresent_ && !silentAudioForProcess_) || !pendingAudioPcm_ || pendingAudioPcm_->empty()) {
       return;
     }
+    // #1708 review: a silent process's pipe is 2 ch 48 kHz silence and nothing
+    // else. Program PCM arriving meanwhile (COREVIDEO_RTMP_DISABLE_REAL_AUDIO=1,
+    // or audio appearing before the restart that takes it up) is not written.
+    if (silentAudioForProcess_ && pendingAudioPcm_ != &silenceBuffer_) return;
     // FFmpeg starts its two input clocks independently. The GPU encoder can
     // take hundreds of milliseconds to deliver its first packet; queuing PCM
     // during that wait made audio content 0.4-0.9 s late in decoded RTMP.
@@ -3515,8 +3531,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // #1708: the PROCESS's layout. A silent stream has no Program layout
       // (0 x 0), and a bound built from it (20 bytes) dropped every queued
       // buffer of silence: FFmpeg got no audio and stalled the video behind it.
-      const size_t maxBytes = static_cast<size_t>((std::max)(1, processAudioSampleRate())) *
-                              static_cast<size_t>((std::max)(1, processAudioChannels())) * sizeof(float) * 5;
+      const size_t maxBytes = pcmQueueBoundBytes(processAudioChannels(), processAudioSampleRate());
       while (audioQueuedBytes_ > maxBytes && !audioQueue_.empty()) {
         audioQueuedBytes_ -= audioQueue_.front().size();
         audioQueue_.pop_front();
@@ -4133,9 +4148,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool activeAudioPresent_ = false;
   // #1708: the running process's audio is the sender's own silence (no Program audio).
   bool silentAudioForProcess_ = false;
-  bool silentAudioClockStarted_ = false;
-  std::chrono::steady_clock::time_point silentAudioClockStart_{};
   int64_t silentSamplesWritten_ = 0;
+  // The written video's encoder timeline (GPU path), for the silence; the writer
+  // thread stores, sync() reads.
+  std::atomic<int64_t> silentVideoFirstPts100ns_{-1};
+  std::atomic<int64_t> silentVideoEndPts100ns_{0};
   std::vector<float> silenceBuffer_;
   int activeAudioChannels_ = 0;
   int activeAudioSampleRate_ = 0;

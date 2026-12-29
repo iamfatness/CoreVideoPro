@@ -1032,11 +1032,30 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     ::CloseHandle(decode.process);
     return readText(log);
   };
+  // Seconds from a stream's first to last packet (`v:0` / `a:0`), or -1.
+  const auto streamSpan = [&](const std::string& input, const char* selector, const fs::path& log) {
+    auto probe = startProcessLogged("\"" + (ffmpegDir / "ffprobe.exe").string() + "\" -v error -select_streams " +
+                                    selector + " -show_entries packet=pts_time -of csv=p=0 \"" + input + "\"", log);
+    if (!probe.process) return -1.0;
+    ::WaitForSingleObject(probe.process, 60000);
+    ::CloseHandle(probe.process);
+    std::istringstream times(readText(log));
+    std::string line;
+    double first = -1, last = -1;
+    while (std::getline(times, line)) {
+      if (line.empty() || line[0] == 'N') continue;
+      const double t = std::atof(line.c_str());
+      if (first < 0) first = t;
+      last = t;
+    }
+    return first < 0 ? -1.0 : last - first;
+  };
   const auto stream = [&](corevideo::modules::IOutputSender& sender, const std::string& destination,
                           const corevideo::modules::OutputDestinationSettings& settings, int frames,
-                          bool silent = false) {
+                          bool silent = false, bool programPcm = false) {
+    // `programPcm`: Program PCM through submitAudio() (not the shared AAC).
     corevideo::modules::ProgramAacEncoder aac;
-    const bool sharedAac = !silent && aac.start();
+    const bool sharedAac = !silent && !programPcm && aac.start();
     if (sharedAac) sender.setSharedAacEnabled(true);
     int64_t firstFrameNumber = -1;
     double elapsedMs = 0;
@@ -1059,6 +1078,7 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
           sender.submitEncodedAudio(packet);
         }
       }
+      if (programPcm) sender.submitAudio(programAudio, 2, 48000);
       elapsedMs += 1000.0 / 60.0;
       next += std::chrono::microseconds(16667);
       std::this_thread::sleep_until(next);
@@ -1070,10 +1090,16 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
   };
 
   // Each with Program audio and silent (no Program audio: the sender's own
-  // silence pipe, #1708 - FFmpeg must flush and exit by itself).
-  for (const bool silent : {false, true}) {  // RTMP: FFmpeg's RTMP listener records what arrives as FLV.
-    const std::string tag = silent ? "rtmp-silent" : "rtmp";
-    const int port = silent ? 19358 : 19357;
+  // silence pipe, #1708 - FFmpeg must flush and exit by itself). RTMP also runs
+  // with Program PCM arriving while COREVIDEO_RTMP_DISABLE_REAL_AUDIO=1 (#1715
+  // review): the silent pipe must carry only silence, so the audio stays as long
+  // as the video, not longer.
+  for (const int leg : {0, 1, 2}) {  // RTMP: FFmpeg's RTMP listener records what arrives as FLV.
+    const bool silent = leg == 1;
+    const bool disabledRealAudio = leg == 2;
+    const std::string tag = leg == 0 ? "rtmp" : leg == 1 ? "rtmp-silent" : "rtmp-audio-disabled";
+    const int port = 19357 + leg;
+    if (disabledRealAudio) ::SetEnvironmentVariableA("COREVIDEO_RTMP_DISABLE_REAL_AUDIO", "1");
     const fs::path flv = work / (tag + ".flv");
     auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
                                    "-listen 1 -i rtmp://127.0.0.1:" + std::to_string(port) +
@@ -1094,7 +1120,8 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     settings.width = plan.width;
     settings.height = plan.height;
     settings.fps = 60;
-    const auto stop = stream(*sender, "rtmp", settings, 300, silent);
+    const auto stop = stream(*sender, "rtmp", settings, 300, silent, disabledRealAudio);
+    if (disabledRealAudio) ::SetEnvironmentVariableA("COREVIDEO_RTMP_DISABLE_REAL_AUDIO", nullptr);
     sender.reset();
     const DWORD sinkExit = ::WaitForSingleObject(sink.process, 10000);
     if (sinkExit != WAIT_OBJECT_0) ::TerminateProcess(sink.process, 1);
@@ -1107,6 +1134,13 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
                  static_cast<long long>(stop->videoUnitsWritten), pictures,
                  stop->ffmpegTerminated ? "ENDED" : "flushed", static_cast<long long>(stop->stopMs));
     EXPECT_EQ(pictures, stop->videoUnitsWritten) << tag << ": sent and received pictures differ";
+    if (leg != 0) {
+      const double video = streamSpan(flv.string(), "v:0", work / (tag + "-vtimes.txt"));
+      const double audio = streamSpan(flv.string(), "a:0", work / (tag + "-atimes.txt"));
+      std::fprintf(stderr, "[stream-mux] %s: video %.3f s, audio %.3f s\n", tag.c_str(), video, audio);
+      EXPECT_GT(video, 3.0) << tag;
+      EXPECT_LT(std::abs(audio - video), 0.25) << tag << ": the silent audio is not as long as the video";
+    }
   }
 
   for (const bool silent : {false, true}) {  // HLS: the sender PUTs its playlist and segments to a local server.
