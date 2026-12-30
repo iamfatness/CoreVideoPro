@@ -247,68 +247,6 @@ TEST(AsyncOutputSender, BlockedNetworkWriteDoesNotBlockCallerAndStopInterruptsIt
   EXPECT_EQ(raw->stopSyncs.load(), 1);
 }
 
-// #1707: the operator's Stop on an idle worker reaches the sender UNINTERRUPTED,
-// so its graceful path (drain, the SRT hold) runs. Before, every Stop interrupted
-// the destination first: FFmpeg was ended and the hold was skipped (holdMs=0).
-TEST(AsyncOutputSender, AStopOnAnIdleWorkerIsNotInterrupted) {
-  auto inner = std::make_unique<InterruptRecordingSender>();
-  auto* raw = inner.get();
-  AsyncOutputSender sender(std::move(inner));
-  sender.sync({"srt"}, nullptr, 0.0);
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
-  sender.sync({}, nullptr, 1.0);  // the operator's Stop
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
-  (void)sender.session();
-  std::lock_guard<std::mutex> lock(raw->mutex);
-  EXPECT_TRUE(raw->interrupted.empty())
-      << "a Stop on an idle worker interrupted " << (raw->interrupted.empty() ? "" : raw->interrupted.front());
-}
-
-// #1724 review: two single-destination Stops in a row, srt then rtmp, with srt's
-// graceful Stop holding the writer past the wedge bound. A writer running a Stop
-// is not wedged: rtmp's Stop, queued behind it, must still run uninterrupted.
-TEST(AsyncOutputSender, ASecondStopQueuedBehindALongStopIsNotInterrupted) {
-  auto inner = std::make_unique<InterruptRecordingSender>();
-  auto* raw = inner.get();
-  raw->stopTakesMs = 1500;  // any sync that drops a destination takes this long
-  raw->stopMeansDropped = true;
-  AsyncOutputSender sender(std::move(inner));
-  sender.sync({"srt", "rtmp"}, nullptr, 0.0);
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
-  sender.sync({"rtmp"}, nullptr, 1.0);  // Stop srt: holds the writer 1.5 s
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  for (int i = 0; i < 30; ++i) {  // then Stop rtmp, repeated by the ticks and polls
-    sender.sync({}, nullptr, 2.0 + i);
-    (void)sender.session();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(4)));
-  std::lock_guard<std::mutex> lock(raw->mutex);
-  EXPECT_TRUE(raw->interrupted.empty()) << "a Stop queued behind a running Stop was interrupted: "
-                                        << (raw->interrupted.empty() ? "" : raw->interrupted.front());
-}
-
-// #1707: a long graceful Stop (the SRT hold) is never interrupted by the syncs
-// and session polls that arrive while it runs.
-TEST(AsyncOutputSender, AStopRunningOnTheWorkerIsNotInterruptedByWhatFollows) {
-  auto inner = std::make_unique<InterruptRecordingSender>();
-  auto* raw = inner.get();
-  raw->stopTakesMs = 1500;
-  AsyncOutputSender sender(std::move(inner));
-  sender.sync({"srt"}, nullptr, 0.0);
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
-  sender.sync({}, nullptr, 1.0);
-  for (int i = 0; i < 30; ++i) {  // 1.5 s of further Stops and polls
-    sender.sync({}, nullptr, 2.0 + i);
-    (void)sender.session();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(3)));
-  std::lock_guard<std::mutex> lock(raw->mutex);
-  EXPECT_EQ(std::find(raw->interrupted.begin(), raw->interrupted.end(), "srt"), raw->interrupted.end())
-      << "the running Stop was interrupted";
-}
-
 TEST(AsyncOutputSender, DropsStalePendingSyncsToLatest) {
   auto inner = std::make_unique<BlockingOutputSender>();
   auto* raw = inner.get();
@@ -417,6 +355,68 @@ class InterruptRecordingSender final : public IOutputSender {
   std::vector<std::string> interrupted;
 };
 }  // namespace
+
+// #1707: the operator's Stop on an idle worker reaches the sender UNINTERRUPTED,
+// so its graceful path (drain, the SRT hold) runs. Before, every Stop interrupted
+// the destination first: FFmpeg was ended and the hold was skipped (holdMs=0).
+TEST(AsyncOutputSender, AStopOnAnIdleWorkerIsNotInterrupted) {
+  auto inner = std::make_unique<InterruptRecordingSender>();
+  auto* raw = inner.get();
+  AsyncOutputSender sender(std::move(inner));
+  sender.sync({"srt"}, nullptr, 0.0);
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
+  sender.sync({}, nullptr, 1.0);  // the operator's Stop
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
+  (void)sender.session();
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  EXPECT_TRUE(raw->interrupted.empty())
+      << "a Stop on an idle worker interrupted " << (raw->interrupted.empty() ? "" : raw->interrupted.front());
+}
+
+// #1724 review: two single-destination Stops in a row, srt then rtmp, with srt's
+// graceful Stop holding the writer past the wedge bound. A writer running a Stop
+// is not wedged: rtmp's Stop, queued behind it, must still run uninterrupted.
+TEST(AsyncOutputSender, ASecondStopQueuedBehindALongStopIsNotInterrupted) {
+  auto inner = std::make_unique<InterruptRecordingSender>();
+  auto* raw = inner.get();
+  raw->stopTakesMs = 1500;  // any sync that drops a destination takes this long
+  raw->stopMeansDropped = true;
+  AsyncOutputSender sender(std::move(inner));
+  sender.sync({"srt", "rtmp"}, nullptr, 0.0);
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
+  sender.sync({"rtmp"}, nullptr, 1.0);  // Stop srt: holds the writer 1.5 s
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  for (int i = 0; i < 30; ++i) {  // then Stop rtmp, repeated by the ticks and polls
+    sender.sync({}, nullptr, 2.0 + i);
+    (void)sender.session();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(4)));
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  EXPECT_TRUE(raw->interrupted.empty()) << "a Stop queued behind a running Stop was interrupted: "
+                                        << (raw->interrupted.empty() ? "" : raw->interrupted.front());
+}
+
+// #1707: a long graceful Stop (the SRT hold) is never interrupted by the syncs
+// and session polls that arrive while it runs.
+TEST(AsyncOutputSender, AStopRunningOnTheWorkerIsNotInterruptedByWhatFollows) {
+  auto inner = std::make_unique<InterruptRecordingSender>();
+  auto* raw = inner.get();
+  raw->stopTakesMs = 1500;
+  AsyncOutputSender sender(std::move(inner));
+  sender.sync({"srt"}, nullptr, 0.0);
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
+  sender.sync({}, nullptr, 1.0);
+  for (int i = 0; i < 30; ++i) {  // 1.5 s of further Stops and polls
+    sender.sync({}, nullptr, 2.0 + i);
+    (void)sender.session();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(3)));
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  EXPECT_EQ(std::find(raw->interrupted.begin(), raw->interrupted.end(), "srt"), raw->interrupted.end())
+      << "the running Stop was interrupted";
+}
 
 // #708: Stop must release a blocked FFmpeg child for EVERY network destination it
 // removes. HLS (an FFmpeg PUT muxer) was missing from the set, so a stopped HLS
