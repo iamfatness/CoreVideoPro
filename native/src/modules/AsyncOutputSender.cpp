@@ -95,10 +95,9 @@ void AsyncOutputSender::State::noteAudioDroppedLocked(size_t erasedInterleaved, 
   }
 }
 
-std::vector<const char*> AsyncOutputSender::wedgedStopsLocked(const State& state,
-                                                              const std::vector<std::string>& selected) {
-  std::vector<const char*> out;
-  if (!state.workerBusy || std::chrono::steady_clock::now() - state.workerStarted < kWedgedWorkerMs) return out;
+void AsyncOutputSender::interruptWedgedStopsLocked(State& state, const std::vector<std::string>& selected) {
+  if (!state.inner || !state.workerBusy || state.workerRunningStop) return;
+  if (std::chrono::steady_clock::now() - state.workerStarted < kWedgedWorkerMs) return;
   for (const char* destination : {"rtmp", "srt", "hls", "ndi", "ndi-graphics"}) {
     if (std::find(selected.begin(), selected.end(), destination) != selected.end()) continue;
     // The running call is itself a sync without this destination: its Stop. That
@@ -107,9 +106,8 @@ std::vector<const char*> AsyncOutputSender::wedgedStopsLocked(const State& state
         state.workerKind == Kind::Sync &&
         std::find(state.workerDestinations.begin(), state.workerDestinations.end(), destination) ==
             state.workerDestinations.end();
-    if (!runningItsStop) out.push_back(destination);
+    if (!runningItsStop) state.inner->interrupt(destination);
   }
-  return out;
 }
 
 uint64_t AsyncOutputSender::enqueue(Item&& item) {
@@ -275,12 +273,10 @@ OutputSenderSession AsyncOutputSender::sync(
   // The core may send a Stop once and then stop calling sync(): session() (the
   // supervisor polls it every 250 ms) repeats this check for a queued Stop, so a
   // worker that wedges after the Stop was queued is still released.
-  std::vector<const char*> toInterrupt;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
-    toInterrupt = wedgedStopsLocked(*state_, destinations);
+    interruptWedgedStopsLocked(*state_, destinations);
   }
-  for (const char* destination : toInterrupt) interrupt(destination);
 
   Item item;
   item.kind = Kind::Sync;
@@ -373,13 +369,12 @@ OutputSenderSession AsyncOutputSender::session() const {
   // enqueue(Recover) takes queueMutex before snapshotMutex. Keep these reads
   // separate so diagnostics remain available while the worker is stalled.
   OutputSender::AsyncWorkerState worker;
-  std::vector<const char*> wedgedStops;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
     // #1707: a queued Stop behind a worker stuck in another call is released here.
     for (auto it = state_->queue.rbegin(); it != state_->queue.rend(); ++it) {
       if (it->kind != Kind::Sync) continue;
-      wedgedStops = wedgedStopsLocked(*state_, it->destinations);
+      interruptWedgedStopsLocked(*state_, it->destinations);
       break;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -424,8 +419,6 @@ OutputSenderSession AsyncOutputSender::session() const {
       }
     }
   }
-  if (state_->inner)
-    for (const char* destination : wedgedStops) state_->inner->interrupt(destination);
   worker.droppedSyncs = static_cast<std::int64_t>(state_->dropped.load());
   worker.droppedAudioMs = state_->droppedAudio100ns.load() / 10000;
   bool overlaid = false;
@@ -517,7 +510,14 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       state->workerBusy = true;
       state->workerKind = item.kind;
       state->workerStarted = std::chrono::steady_clock::now();
-      if (item.kind == Kind::Sync) state->workerDestinations = item.destinations;
+      state->workerRunningStop = false;
+      if (item.kind == Kind::Sync) {
+        state->workerDestinations = item.destinations;
+        for (const auto& previous : state->lastSyncDestinations)
+          if (std::find(item.destinations.begin(), item.destinations.end(), previous) == item.destinations.end())
+            state->workerRunningStop = true;
+        state->lastSyncDestinations = item.destinations;
+      }
     }
 
     OutputSenderSession fresh;

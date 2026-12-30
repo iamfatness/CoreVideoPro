@@ -264,6 +264,30 @@ TEST(AsyncOutputSender, AStopOnAnIdleWorkerIsNotInterrupted) {
       << "a Stop on an idle worker interrupted " << (raw->interrupted.empty() ? "" : raw->interrupted.front());
 }
 
+// #1724 review: two single-destination Stops in a row, srt then rtmp, with srt's
+// graceful Stop holding the writer past the wedge bound. A writer running a Stop
+// is not wedged: rtmp's Stop, queued behind it, must still run uninterrupted.
+TEST(AsyncOutputSender, ASecondStopQueuedBehindALongStopIsNotInterrupted) {
+  auto inner = std::make_unique<InterruptRecordingSender>();
+  auto* raw = inner.get();
+  raw->stopTakesMs = 1500;  // any sync that drops a destination takes this long
+  raw->stopMeansDropped = true;
+  AsyncOutputSender sender(std::move(inner));
+  sender.sync({"srt", "rtmp"}, nullptr, 0.0);
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(1)));
+  sender.sync({"rtmp"}, nullptr, 1.0);  // Stop srt: holds the writer 1.5 s
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  for (int i = 0; i < 30; ++i) {  // then Stop rtmp, repeated by the ticks and polls
+    sender.sync({}, nullptr, 2.0 + i);
+    (void)sender.session();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  ASSERT_TRUE(sender.drainForTest(std::chrono::seconds(4)));
+  std::lock_guard<std::mutex> lock(raw->mutex);
+  EXPECT_TRUE(raw->interrupted.empty()) << "a Stop queued behind a running Stop was interrupted: "
+                                        << (raw->interrupted.empty() ? "" : raw->interrupted.front());
+}
+
 // #1707: a long graceful Stop (the SRT hold) is never interrupted by the syncs
 // and session polls that arrive while it runs.
 TEST(AsyncOutputSender, AStopRunningOnTheWorkerIsNotInterruptedByWhatFollows) {
@@ -353,13 +377,25 @@ class InterruptRecordingSender final : public IOutputSender {
   // (a graceful Stop's hold).
   bool blockActive = false;
   int stopTakesMs = 0;
+  // `stopMeansDropped`: a Stop is any sync that drops a destination the last one
+  // had (not only the empty list), as for one destination of several.
+  bool stopMeansDropped = false;
+  std::vector<std::string> last;
   OutputSenderSession sync(const std::vector<std::string>& destinations, const ProgramFrame*, double,
                            const std::vector<OutputDestinationSettings>&, const std::vector<float>*, int,
                            int) override {
-    if (destinations.empty()) {
+    bool dropped = destinations.empty();
+    if (stopMeansDropped) {
+      dropped = false;
+      for (const auto& previous : last)
+        if (std::find(destinations.begin(), destinations.end(), previous) == destinations.end()) dropped = true;
+      last = destinations;
+    }
+    if (dropped) {
       if (stopTakesMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(stopTakesMs));
       return {};
     }
+    if (stopMeansDropped) return {};
     if (blockActive) {
       std::unique_lock<std::mutex> lock(mutex);
       released.wait(lock, [&] { return !interrupted.empty(); });
