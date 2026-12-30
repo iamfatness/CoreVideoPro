@@ -47,7 +47,8 @@ class GraphicsInstances {
   // loop stamps the request it is about to apply (setRequestStamp, before each batch);
   // a Hide that starts a new exit keeps it with its apply time; observe() adds the
   // first exiting frame's render time and noteDelivered() its Program-buffer delivery.
-  // Published per instance as programExitTiming.
+  // Published per instance as programExitTiming. #1716: a Show keeps the same trace of its
+  // entrance (request -> first Program frame drawn -> delivered) as programEntryTiming.
   struct RequestStamp {
     double receivedMs = 0, receivedUtcMs = 0, dequeuedMs = 0, coreAcquiredMs = 0;
   };
@@ -64,9 +65,10 @@ class GraphicsInstances {
     double assembleStartMs = 0, projectedMs = 0, serializedMs = 0, enqueuedMs = 0, writtenMs = 0;
     uint64_t responseSequence = 0;  // its position in the stdout response queue (matches the write exactly)
   };
-  // Program frames an exit started on whose delivery is not stamped yet (the render
-  // tick looks each up in the output worker's lock-free delivery ring).
-  std::vector<int64_t> exitFramesAwaitingDelivery() const;
+  // Program frames an exit started on, or an entrance was first drawn on, whose delivery
+  // is not stamped yet (the render tick looks each up in the output worker's lock-free
+  // delivery ring).
+  std::vector<int64_t> framesAwaitingDelivery() const;
   void noteReply(double requestReceivedMs, const ReplyStamp& reply);
   void advanceCrawls();
   void observeSources(const std::vector<modules::ZoomEngineParticipant>& roster, uint64_t sessionEpoch,
@@ -315,13 +317,17 @@ class GraphicsInstances {
     // The Program frame its current exit started on: the first draw-submitted fact
     // drawn exiting after a Hide (0 until then; a new entrance clears it).
     int64_t exitStartFrame = 0;
-    // #1705: the latency trace of the current exit (0 = not reached yet).
-    struct ExitTiming {
+    // #1705: the latency trace of the current exit; #1716: of the Show that put the
+    // current Program revision up (0 = not reached yet). firstDrawFrame is the entry's
+    // first drawn Program frame (an exit's is exitStartFrame).
+    struct LatencyTiming {
       RequestStamp request;
       double appliedMs = 0, firstDrawRenderedMs = 0, firstDrawDeliveredMs = 0;
       double firstDrawTickStartMs = 0, firstDrawPlanBuiltMs = 0;
+      int64_t firstDrawFrame = 0;
       ReplyStamp reply;
-    } exitTiming;
+    };
+    LatencyTiming exitTiming, entryTiming;
     // Entrances started on Program (W6): +1 each time the graphic's entrance motion starts. Monotonic, so a replayed entrance
     // shows up in any later snapshot however short it was; an Update without a trigger never moves it.
     uint64_t entrances = 0;

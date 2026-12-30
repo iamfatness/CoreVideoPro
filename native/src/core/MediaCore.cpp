@@ -7286,8 +7286,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     }
     for (const auto& [receivedMs, reply] : ready) graphicsInstances_.noteReply(receivedMs, reply);
   }
-  // #1705: an exit's start frame left the Program buffer (the output worker's ring).
-  for (const auto number : graphicsInstances_.exitFramesAwaitingDelivery()) {
+  // #1705/#1716: an exit's start frame or an entrance's first frame left the Program buffer (the output worker's ring).
+  for (const auto number : graphicsInstances_.framesAwaitingDelivery()) {
     double atMs = 0;
     if (readStamp(deliveredRing_[static_cast<size_t>(number) % deliveredRing_.size()], number, 0, atMs))
       graphicsInstances_.noteDelivered(number, atMs);

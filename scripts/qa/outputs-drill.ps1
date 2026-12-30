@@ -72,6 +72,19 @@
   joins the per-frame identity judgment, and every output is judged under
   Fade to black by graphics-ftb-verdict.py (outputs-drill-judge.py).
 
+  -ShowLatencyPresses N (#1716, with -GraphicsFtb; measurement only, never judged):
+  after the measured interval and the NDI captures have ended (outputs still
+  running, nothing judged sees them), N Show/Hide presses of the drill title.
+  -ShowLatencyNewRevision saves the title row with its name alternating
+  "Outputs drill." / "Outputs drill" before each Show, so every Show plays a new
+  draft revision (its cue is prepared afresh, as after an edit); N must be even
+  so the row ends as it started. Each press records the client time just before
+  graphics.row.toggle, its round trip, and the core's programEntryTiming (the
+  Show request's receipt, its first drawn Program frame and that frame's
+  delivery, steady ms plus the receipt's UTC) to
+  <Out>\graphics\show-latency.json with clickToDeliveredMs per press. The
+  judged timeline and every capture are unchanged.
+
   CoreVideo account (platform phase 2, Task 12): a licence build (one that
   honours COREVIDEO_ACCOUNT_DIR) decides its licence at launch, so the drill runs
   it on its OWN signed-in account, -AccountFolder (default
@@ -132,6 +145,9 @@ param(
   [switch]$SkipVirtualCamera,
   [int]$ProbeMaxSessions = 0,
   [switch]$GraphicsFtb,
+  # #1716: Show/Hide presses before the measured interval, timed to the first delivered Program frame (needs -GraphicsFtb).
+  [ValidateRange(0, 50)][int]$ShowLatencyPresses = 0,
+  [switch]$ShowLatencyNewRevision,
   # Fix round 3: the drill's own Zoom sign-in (never the owner's). -SignInZoom opens the isolated app once so the
   # owner can sign the drill in to Zoom by hand; no output starts and nothing is judged.
   [switch]$SignInZoom,
@@ -232,6 +248,79 @@ function Get-DrillBlackoutChangeFrame($Snapshot) {
   if ($Snapshot -and $Snapshot.PSObject.Properties['programBlackoutChangeFrame']) { return [long]$Snapshot.programBlackoutChangeFrame }
   return $null
 }
+# #1716 -ShowLatencyPresses: one Show/Hide press of the drill title, timed from the client's request (just before
+# graphics.row.toggle) to the first Program frame the core delivered with the title drawn (programEntryTiming).
+# clickToDeliveredMs puts the core's steady times on the client's clock through the Show request's receipt
+# (requestReceivedUtcMs, the same machine's clock). Measurement only: nothing here is judged.
+function Invoke-DrillShowLatencyPress([int]$Index, $Row) {
+  $title = Get-DrillFtbInstance (Get-DrillEnvelope).snapshot $script:DrillFtbTitleRowId
+  if ($title -and (Test-DrillFtbInstanceOnProgram $title)) { throw "Show latency press ${Index}: the drill title is already on Program." }
+  $press = [ordered]@{ index = $Index }
+  if ($Row) {
+    # A new draft revision for this Show (its cue is prepared afresh, as after an edit): odd presses add a full stop.
+    $Row.fields.name = 'Outputs drill' + $(if ($Index % 2) { '.' } else { '' })
+    Invoke-DrillAction 'graphics.playlist.row.set' @(($Row | ConvertTo-Json -Depth 30 -Compress))
+    $press.name = $Row.fields.name
+  }
+  $clickUtc = [DateTime]::UtcNow
+  $press.clickUtc = $clickUtc.ToString('o')
+  $requestClock = [Diagnostics.Stopwatch]::StartNew()
+  Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId, '', 'show')
+  $press.requestMs = [Math]::Round($requestClock.Elapsed.TotalMilliseconds, 2)
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  do {
+    $title = Get-DrillFtbInstance (Get-DrillEnvelope).snapshot $script:DrillFtbTitleRowId
+    $timing = if ($title -and $title.PSObject.Properties['programEntryTiming']) { $title.programEntryTiming } else { $null }
+    if ($timing -and [double]$timing.firstDrawDeliveredMs -gt 0) { break }
+    Start-Sleep -Milliseconds 10
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if ($timing -and [double]$timing.firstDrawDeliveredMs -gt 0) {
+    $entry = [ordered]@{}
+    foreach ($p in $timing.PSObject.Properties) { $entry[$p.Name] = $p.Value }
+    $press.entryTiming = $entry
+    $received = [double]$timing.requestReceivedMs
+    $clickMs = ($clickUtc - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalMilliseconds
+    $press.clickToShowReceivedMs = [Math]::Round([double]$timing.requestReceivedUtcMs - $clickMs, 2)
+    $press.showReceivedToRenderedMs = [Math]::Round([double]$timing.firstDrawRenderedMs - $received, 2)
+    $press.showReceivedToDeliveredMs = [Math]::Round([double]$timing.firstDrawDeliveredMs - $received, 2)
+    $press.clickToDeliveredMs = [Math]::Round($press.clickToShowReceivedMs + $press.showReceivedToDeliveredMs, 2)
+  } else { $press.problem = 'no programEntryTiming with a delivered first frame within 5 s' }
+  Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId, '', 'hide')
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  do {
+    $left = @((Get-DrillEnvelope).snapshot.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })
+    if (-not $left.Count) { break }
+    Start-Sleep -Milliseconds 50
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if ($left.Count) { throw "Show latency press ${Index}: the drill title is still on Program 5 s after its Hide." }
+  return $press
+}
+
+function Invoke-DrillShowLatencyPresses([int]$Count, [switch]$NewRevision) {
+  $row = $null
+  if ($NewRevision) {
+    $document = Get-Content -Raw -Encoding UTF8 (Join-Path $Out 'graphics\drill-show.json') | ConvertFrom-Json
+    $row = @($document.playlist | Where-Object { $_.id -eq $script:DrillFtbTitleRowId })[0]
+    if (-not $row) { throw "the drill document has no $($script:DrillFtbTitleRowId) row" }
+  }
+  $presses = @()
+  for ($i = 1; $i -le $Count; $i++) {
+    $presses += Invoke-DrillShowLatencyPress $i $row
+    Start-Sleep -Milliseconds 700   # the exit has ended; Program settles before the next press
+  }
+  $measured = @($presses | Where-Object { $_.Contains('clickToDeliveredMs') } | ForEach-Object { [double]$_.clickToDeliveredMs } | Sort-Object)
+  $summary = [ordered]@{ presses = $Count; measured = $measured.Count; newRevisionEachShow = [bool]$NewRevision }
+  if ($measured.Count) {
+    $summary.clickToDeliveredMinMs = $measured[0]; $summary.clickToDeliveredMaxMs = $measured[-1]
+    $summary.clickToDeliveredMedianMs = $measured[[int][Math]::Floor(($measured.Count - 1) / 2)]
+    $summary.clickToDeliveredMeanMs = [Math]::Round(($measured | Measure-Object -Average).Average, 2)
+  }
+  Write-DrillJsonFile -Path (Join-Path $Out 'graphics\show-latency.json') -Value ([ordered]@{ summary = $summary; presses = $presses })
+  Write-DrillLog ("Show latency (#1716): $($summary.measured) of $Count presses timed; click to first delivered frame " +
+    $(if ($measured.Count) { "median $($summary.clickToDeliveredMedianMs) ms, min $($summary.clickToDeliveredMinMs), max $($summary.clickToDeliveredMaxMs)" } else { 'not measured' }) +
+    ' (graphics\show-latency.json)')
+}
+
 function Invoke-DrillFtbStep([string]$Kind) {
   $before = (Get-DrillEnvelope).snapshot
   $obs = @{ utc = [DateTime]::UtcNow.ToString('o'); frameBefore = [long]$before.programFrame.frameNumber }
@@ -373,7 +462,12 @@ if ($LiveCanvasChange) {
   $renderSizes.liveCanvasChange = @(Get-DrillCanvasSwitchSchedule -Canvas $renderSizes.canvas)
 }
 $canvasSwitches = @(); $canvasNext = 0; $currentCanvas = $(if ($renderSizes) { $renderSizes.canvas } else { $null }); $lastSwitchElapsed = -100
+if ($ShowLatencyPresses -gt 0 -and -not $GraphicsFtb) { $problems = @($problems) + '-ShowLatencyPresses needs -GraphicsFtb (its presses Show and Hide the drill title).' }
+if ($ShowLatencyNewRevision -and ($ShowLatencyPresses -eq 0 -or $ShowLatencyPresses % 2)) { $problems = @($problems) + '-ShowLatencyNewRevision needs an even -ShowLatencyPresses (the title row ends as it started).' }
 if ($problems.Count) { throw ('Invalid parameters: ' + ($problems -join ' ')) }
+# #1716: the presses run after the measured interval and the NDI captures, before collection stops: the collection
+# deadline allows for them (6 s a press; a press normally takes about 2 s).
+$showLatencySeconds = 6 * $ShowLatencyPresses
 $running = @(Get-Process CoreVideoPro.WinUI, corevideo-native, corevideo-zoom-engine -ErrorAction SilentlyContinue)
 if ($running.Count) { throw ('CoreVideo Pro is already running (' + (($running | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ', ') + '); close it first (the drill must own the launch).') }
 $listening = $false; try { $null = Invoke-RestMethod "$api/snapshot" -TimeoutSec 2; $listening = $true } catch { }
@@ -964,7 +1058,7 @@ try {
       receivers = @($planned | ForEach-Object { [ordered]@{ name = $_.Name; startedUtc = $_.StartedUtc.ToString('o'); seconds = $_.Seconds } }); problems = $coverageProblems })
   if ($coverageProblems.Count) { throw ('Receiver coverage too short; no graphics action was sent: ' + ($coverageProblems -join '; ')) }
   # The loop waits for every receiver, so it gives up only 60 s after the latest planned end of any of them.
-  $collectionDeadlineUtc = Get-DrillCollectionDeadlineUtc -Receivers $planned -CollectionStartUtc $collectionStartUtc -Seconds $Seconds
+  $collectionDeadlineUtc = Get-DrillCollectionDeadlineUtc -Receivers $planned -CollectionStartUtc $collectionStartUtc -Seconds ($Seconds + $showLatencySeconds)
   $samples = [IO.StreamWriter]::new((Join-Path $Out 'samples.ndjson'), $false, [Text.UTF8Encoding]::new($false))
   $throughout = New-DrillThroughout -Plan $plan
   $progress = @{}
@@ -975,7 +1069,7 @@ try {
   $coreProcess = @(Get-Process corevideo-native -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $coreExe }) | Select-Object -First 1
   if (-not $coreProcess) { Write-DrillLog 'WARNING: installed corevideo-native.exe not found; core CPU will be reported as not measured' }
   $lastCpuMs = $null; $lastWallMs = $null; $lastStreams = @()
-  $clock = [Diagnostics.Stopwatch]::StartNew(); $start = $null; $end = $null; $startElapsed = $null
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $start = $null; $end = $null; $startElapsed = $null; $showLatencyDone = $false
   $renderSizeProblems = [ordered]@{}; $renderSizeSamples = 0
   try {
     do {
@@ -1081,7 +1175,16 @@ try {
       }
       $ndiDone = -not $GraphicsFtb -or ($ftbNext -eq $ftbSteps.Count -and -not @($ndiReceivers | Where-Object { -not $_.Process.HasExited }).Count)
       # -PlatformOutage: the last renewal (due at the end of the interval) gets its outcome before collection stops (at most 45 s).
-      if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone -and -not ($outage -and $outage.Pending)) { break }
+      if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone -and -not ($outage -and $outage.Pending)) {
+        # #1716: the Show latency presses, once nothing judged can see them (the measured interval is over and the NDI captures,
+        # which judge the key over their whole length, have ended). Outputs are still running, so every press is delivered.
+        if ($ShowLatencyPresses -gt 0 -and -not $showLatencyDone) {
+          $showLatencyDone = $true
+          try { Invoke-DrillShowLatencyPresses $ShowLatencyPresses -NewRevision:$ShowLatencyNewRevision }
+          catch { Write-DrillLog "WARNING: Show latency presses stopped: $($_.Exception.Message)" }
+        }
+        break
+      }
       if ([DateTime]::UtcNow -gt $collectionDeadlineUtc) { throw "Receivers did not complete normally by $($collectionDeadlineUtc.ToString('o')) (OS camera and NDI captures)" }
       Start-Sleep -Seconds 1
     } while ($true)
