@@ -70,10 +70,53 @@ class D3DGraphicsKeyTap {
   D3DGraphicsKeyTap(const D3DGraphicsKeyTap&) = delete;
   D3DGraphicsKeyTap& operator=(const D3DGraphicsKeyTap&) = delete;
 
-  // RENDER THREAD. Builds (or rebuilds on a size change) the shared texture on
-  // the producer device, the reader device, its staging surface and the reader
-  // thread. False when the rig is not available this tick: a failed size is
-  // not re-attempted until the latch's retry interval has passed.
+  // RENDER THREAD (#1720). ensure() off the render thread: the first call for a
+  // size starts the build (the reader DEVICE, the keyed-mutex shared texture on
+  // the producer device, its reader copy and staging surface: 17-90 ms, which
+  // held Program frames the first time NDI + key turned on) on a builder thread
+  // and returns false; the key pass skips those frames (the armed ring turns a
+  // long gap stale, never a held graphic). The call after it lands joins the
+  // builder and returns ensure()'s answer. The producer device is free-threaded
+  // (created without D3D11_CREATE_DEVICE_SINGLETHREADED); only device methods
+  // run there, never the producer's immediate context.
+  bool ensureOffThread(ID3D11Device* producer, int width, int height) {
+    if (builder_.joinable()) {
+      if (!buildDone_.load(std::memory_order_acquire)) return false;  // still building: skip this key frame
+      builder_.join();
+    }
+    if (shared1_ && width_ == width && height_ == height) return true;
+    if (!latch_.shouldAttempt(width, height, clock_())) return false;
+    // The build holds its own reference to the producer device, so a tap whose last
+    // reference drops elsewhere mid-build can never outlive the compositor's device.
+    if (!producer) return ensure(producer, width, height);  // nothing to build on: fail now (latch + log once)
+    producer->AddRef();
+    ComPtrLite<ID3D11Device> held;
+    *held.put() = producer;
+    buildDone_.store(false, std::memory_order_relaxed);
+    builder_ = std::thread([this, device = std::move(held), width, height] {
+      if (const auto gate = buildGateForTest()) gate();
+      ensure(device.get(), width, height);
+      buildDone_.store(true, std::memory_order_release);
+    });
+    return false;
+  }
+
+  // RENDER THREAD (#1720): a build is still running (the compositor then retires the
+  // tap on a worker, so its teardown never joins the build on the render thread).
+  [[nodiscard]] bool building() const { return builder_.joinable() && !buildDone_.load(std::memory_order_acquire); }
+
+  // Tests (#1720): runs on the builder thread before the build, so a test can hold
+  // the build and prove the render thread never waits for it.
+  static std::function<void()>& buildGateForTest() {
+    static std::function<void()> gate;
+    return gate;
+  }
+
+  // Builds (or rebuilds on a size change) the shared texture on the producer
+  // device, the reader device, its staging surface and the reader thread,
+  // synchronously on the calling thread (the compositor calls ensureOffThread).
+  // False when the rig is not available: a failed size is not re-attempted
+  // until the latch's retry interval has passed.
   bool ensure(ID3D11Device* producer, int width, int height) {
     if (shared1_ && width_ == width && height_ == height) return true;
     if (!latch_.shouldAttempt(width, height, clock_())) return false;
@@ -83,7 +126,7 @@ class D3DGraphicsKeyTap {
     // NDI key was on), which cost Program its slots there. Keep it across sizes.
     ComPtrLite<ID3D11Device> keptDevice = std::move(device2_);
     ComPtrLite<ID3D11DeviceContext> keptContext = std::move(context2_);
-    stop();
+    stopReader();
     // A removed (lost) device is never reused: it would fail every later call.
     if (keptDevice && (readerRemovedForTest_ || keptDevice->GetDeviceRemovedReason() != S_OK)) {
       keptDevice = {}; keptContext = {};
@@ -170,7 +213,15 @@ class D3DGraphicsKeyTap {
     return ring_.select(programFrameNumber, nowMs, out);
   }
 
+  // Stops the reader and releases the rig. Waits for a build in flight first (the
+  // builder writes the same members), unless called from the builder itself.
   void stop() {
+    if (builder_.joinable() && builder_.get_id() != std::this_thread::get_id()) builder_.join();
+    stopReader();
+  }
+
+ private:
+  void stopReader() {
     stop_.store(true, std::memory_order_release);
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
@@ -185,6 +236,7 @@ class D3DGraphicsKeyTap {
     height_ = 0;
   }
 
+ public:
   [[nodiscard]] bool active() const { return thread_.joinable(); }
   // Tests (#1674): the reader device in use, and a stand-in for a removed device.
   [[nodiscard]] ID3D11Device* readerDeviceForTest() const { return device2_.get(); }
@@ -197,7 +249,7 @@ class D3DGraphicsKeyTap {
  private:
   bool fail(const char* stage) {
     const int w = width_, h = height_;
-    stop();
+    stopReader();
     if (latch_.noteFailure(w, h, clock_())) {
       ++failureLogs_;
       ::corevideo::core::nativeLogf("[graphics-key-tap] rig build failed at %s (%dx%d); retrying every %llds\n",
@@ -290,6 +342,9 @@ class D3DGraphicsKeyTap {
   ComPtrLite<ID3D11Texture2D> staging2_;
   std::vector<core::SharedFrameBytes> pool_;
   std::thread thread_;
+  // #1720: the off-render-thread build (ensureOffThread); buildDone_ is set by the builder last.
+  std::thread builder_;
+  std::atomic<bool> buildDone_{true};
   std::atomic<bool> stop_{false};
   std::atomic<bool> newFrame_{false};
   std::atomic<std::int64_t> pendingFrameNumber_{-1};

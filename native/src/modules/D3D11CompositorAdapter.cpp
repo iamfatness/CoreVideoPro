@@ -297,6 +297,7 @@ class D3D11Compositor final : public ICompositor {
     servingProgramFrames_.store(0, std::memory_order_relaxed);
     waitForResizeWorkers();
     releaseGraphicsKey();
+    reapGraphicsKeyRetirements(true);  // #1720: a tap retired mid-build finishes before the device goes
     stopVcamTap();
   }
 
@@ -4762,11 +4763,36 @@ class D3D11Compositor final : public ICompositor {
     return true;
   }
 
+  // #1720: a tap retired while its rig is still building (the key turned off within its
+  // first frames) would join that build (up to ~90 ms) here, on the render thread. It is
+  // released on a worker instead; the compositor's teardown joins those workers.
+  struct GraphicsKeyRetirement {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
+  std::vector<GraphicsKeyRetirement> graphicsKeyRetirements_;  // render thread and teardown only
+  void reapGraphicsKeyRetirements(bool all) {
+    for (auto it = graphicsKeyRetirements_.begin(); it != graphicsKeyRetirements_.end();) {
+      if (all || it->done->load(std::memory_order_acquire)) { it->thread.join(); it = graphicsKeyRetirements_.erase(it); }
+      else ++it;
+    }
+  }
+  void retireGraphicsKeyTap(std::shared_ptr<D3DGraphicsKeyTap> tap) {
+    if (!tap) return;
+    reapGraphicsKeyRetirements(false);
+    if (!tap->building()) { tap.reset(); return; }  // joins the reader thread (prompt, as before)
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    graphicsKeyRetirements_.push_back({std::thread([retired = std::move(tap), done]() mutable {
+      retired.reset();
+      done->store(true, std::memory_order_release);
+    }), done});
+  }
+
   // keepTarget: the Studio key preview still draws into the key target.
   void releaseGraphicsKey(bool keepTarget = false) {
     std::shared_ptr<D3DGraphicsKeyTap> retired;
     { std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_); retired = std::exchange(graphicsKeyTap_, nullptr); }
-    retired.reset();  // joins the reader thread outside the handoff mutex
+    retireGraphicsKeyTap(std::move(retired));  // outside the handoff mutex; a tap mid-build goes to a worker
     if (keepTarget) return;
     graphicsKeyTarget_ = {};
     graphicsKeyTargetView_ = {};
@@ -4806,7 +4832,9 @@ class D3D11Compositor final : public ICompositor {
     const bool scaled = keyWidth != targetWidth_ || keyHeight != targetHeight_;
     if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
     if (scaled && !ensureGraphicsKeyOutputTarget(keyWidth, keyHeight)) return false;
-    if (!tap->ensure(device_.get(), keyWidth, keyHeight)) return false;  // backoff + log once
+    // #1720: the rig (a reader device among it) is built off the render thread; until it lands this pass
+    // skips the key, never the Program tick. Backoff + log once as before.
+    if (!tap->ensureOffThread(device_.get(), keyWidth, keyHeight)) return false;
     drawGraphicsKeyComposite(plan, layers);
     // Trial: the key is an output too (owner, 2026-12-20). The mark is drawn
     // premultiplied over the premultiplied key; the tap publishes it in
