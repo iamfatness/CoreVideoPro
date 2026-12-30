@@ -125,6 +125,7 @@ Gaps found across the CoreVideo suite on 2026-12-26 (Pro backlog, platform and C
 
 | Issue | Scope |
 |---|---|
+| [#1729](https://github.com/iamfatness/CoreVideoPro/issues/1729) | **New (v1.6.1; accepted for v1.6.0 by owner ruling 2026-12-29 23:05).** A live canvas change whose render hold passes the 3-frame catch-up skips Program slots (counted holds, Program counter 4 behind, no persistent latency). Cut the adoption hold or render every missed slot, then retire the judge's format-change acceptance. |
 | [#1713](https://github.com/iamfatness/CoreVideoPro/issues/1713) | **New (next release).** FFmpeg still holds each picture about 17 ms after the TS demuxer on a stream copy (#1711 removed the demuxer's frame: 33.8 -> 17.0 ms). Find the stage and remove or document it; every stream gains a frame. |
 | [#1712](https://github.com/iamfatness/CoreVideoPro/issues/1712) | **New.** `MultiviewSrtSpike.ShippingSenderAudPlacementLatency` delivers ~8 fps at ~6 s on the dev box (before and after #1711); the harness cannot measure. Fix it so release latency figures (#1572) can cite it. |
 
