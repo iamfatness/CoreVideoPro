@@ -2029,28 +2029,30 @@ TEST(D3D11Compositor, FadeToBlackFadesTheFinishedGraphicsKeyOnce) {
 // (with the build on the render thread this test would hang at the first keyed
 // render), and the key arrives once the build lands.
 TEST(D3D11Compositor, EnablingTheGraphicsKeyMidRunNeverWaitsForItsBuild) {
-  double tick = 0;
-  KeyRig rig([&] { return tick; });
-  ASSERT_NE(rig.compositor, nullptr);
-  ASSERT_TRUE(rig.showInstance());
-  tick = 30000;  // ms: well past any build-in
-  ASSERT_TRUE(rig.waitUntilOnAir());
-  for (int i = 0; i < 5; ++i) rig.render(rig.plan(false));  // running, key off
-
+  // Teardown order on every exit path, a failed ASSERT included: OpenGate (declared after the
+  // rig) releases a held build, the rig's teardown joins it, ClearGate (declared before the rig)
+  // removes the gate, and the gate's own state outlives all three.
   std::mutex gateMutex;
   std::condition_variable gateChanged;
   bool gateOpen = false, buildWaiting = false;
+  struct ClearGate { ~ClearGate() { corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = nullptr; } } clearGate;
   corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = [&] {
     std::unique_lock<std::mutex> lock(gateMutex);
     buildWaiting = true;
     gateChanged.notify_all();
     gateChanged.wait(lock, [&] { return gateOpen; });
   };
-  // Declared after the rig, so it runs first on every exit path: the tap's teardown joins the builder.
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
   struct OpenGate {
     std::function<void()> open;
-    ~OpenGate() { open(); corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = nullptr; }
+    ~OpenGate() { open(); }
   } openGate{[&] { { std::lock_guard<std::mutex> lock(gateMutex); gateOpen = true; } gateChanged.notify_all(); }};
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  tick = 30000;  // ms: well past any build-in
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  for (int i = 0; i < 5; ++i) rig.render(rig.plan(false));  // running, key off
 
   // Key on: the first keyed tick starts the build and returns; ticks keep coming while it is held.
   int64_t lastFrame = 0;
@@ -2079,6 +2081,50 @@ TEST(D3D11Compositor, EnablingTheGraphicsKeyMidRunNeverWaitsForItsBuild) {
   corevideo::modules::GraphicsKeySelection key;
   ASSERT_TRUE(rig.keyed(rig.plan(true), program, key)) << "the key never arrived after its build landed";
   EXPECT_EQ(program.frameNumber, key.frame.frameNumber);
+}
+
+// #1720 review: turning the key off while its rig is still building must not join that build
+// on the render thread; the held build finishes on a worker and the compositor's teardown waits
+// for it. With the build held by the gate, the key-off tick returns at once.
+TEST(D3D11Compositor, DisablingTheGraphicsKeyMidBuildDoesNotWaitForTheBuild) {
+  std::mutex gateMutex;
+  std::condition_variable gateChanged;
+  bool gateOpen = false, buildWaiting = false;
+  struct ClearGate { ~ClearGate() { corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = nullptr; } } clearGate;
+  corevideo::modules::D3DGraphicsKeyTap::buildGateForTest() = [&] {
+    std::unique_lock<std::mutex> lock(gateMutex);
+    buildWaiting = true;
+    gateChanged.notify_all();
+    gateChanged.wait(lock, [&] { return gateOpen; });
+  };
+  double tick = 0;
+  KeyRig rig([&] { return tick; });
+  struct OpenGate {
+    std::function<void()> open;
+    ~OpenGate() { open(); }
+  } openGate{[&] { { std::lock_guard<std::mutex> lock(gateMutex); gateOpen = true; } gateChanged.notify_all(); }};
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  tick = 30000;
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  rig.render(rig.plan(true));  // key on: the build starts and is held
+  {
+    std::unique_lock<std::mutex> lock(gateMutex);
+    ASSERT_TRUE(gateChanged.wait_for(lock, std::chrono::seconds(5), [&] { return buildWaiting; }));
+  }
+  // Key off while the build is held: with the retired tap joined on this thread this would hang.
+  int64_t lastFrame = 0;
+  for (int i = 0; i < 5; ++i) {
+    const auto program = rig.render(rig.plan(false));
+    EXPECT_GT(program.frameNumber, lastFrame);
+    lastFrame = program.frameNumber;
+  }
+  EXPECT_FALSE(rig.compositor->graphicsKeyActive()) << "the key is off once its tap is retired";
+  openGate.open();
+  // Key on again: a new tap builds and the key arrives.
+  corevideo::modules::ProgramFrame program;
+  corevideo::modules::GraphicsKeySelection key;
+  ASSERT_TRUE(rig.keyed(rig.plan(true), program, key));
 }
 
 // Review item 2: a rig that cannot be built is retried for the same size only

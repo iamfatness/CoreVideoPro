@@ -86,14 +86,24 @@ class D3DGraphicsKeyTap {
     }
     if (shared1_ && width_ == width && height_ == height) return true;
     if (!latch_.shouldAttempt(width, height, clock_())) return false;
+    // The build holds its own reference to the producer device, so a tap whose last
+    // reference drops elsewhere mid-build can never outlive the compositor's device.
+    if (!producer) return ensure(producer, width, height);  // nothing to build on: fail now (latch + log once)
+    producer->AddRef();
+    ComPtrLite<ID3D11Device> held;
+    *held.put() = producer;
     buildDone_.store(false, std::memory_order_relaxed);
-    builder_ = std::thread([this, producer, width, height] {
-      if (buildGateForTest()) buildGateForTest()();
-      ensure(producer, width, height);
+    builder_ = std::thread([this, device = std::move(held), width, height] {
+      if (const auto gate = buildGateForTest()) gate();
+      ensure(device.get(), width, height);
       buildDone_.store(true, std::memory_order_release);
     });
     return false;
   }
+
+  // RENDER THREAD (#1720): a build is still running (the compositor then retires the
+  // tap on a worker, so its teardown never joins the build on the render thread).
+  [[nodiscard]] bool building() const { return builder_.joinable() && !buildDone_.load(std::memory_order_acquire); }
 
   // Tests (#1720): runs on the builder thread before the build, so a test can hold
   // the build and prove the render thread never waits for it.
