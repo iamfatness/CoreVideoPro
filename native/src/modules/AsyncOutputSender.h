@@ -111,6 +111,15 @@ class AsyncOutputSender final : public IOutputSender {
     bool workerBusy = false;
     Kind workerKind = Kind::Sync;
     std::chrono::steady_clock::time_point workerStarted{};
+    // #1707 (operator Stop): the destinations the running sync selects, so a
+    // Stop arriving while that same Stop is running is not mistaken for a wedge.
+    std::vector<std::string> workerDestinations;
+    // #1724 review: the running call is itself a Stop (it drops a destination the
+    // previous sync selected). A writer running a Stop is never judged wedged:
+    // the Stop is bounded by its own deadlines, and a second Stop queued behind
+    // it (srt, then rtmp) must still run gracefully.
+    bool workerRunningStop = false;
+    std::vector<std::string> lastSyncDestinations;
     std::mutex snapshotMutex;
     OutputSenderSession snapshot;
     std::unordered_map<std::string, uint64_t> recoveryBarriers;
@@ -135,6 +144,13 @@ class AsyncOutputSender final : public IOutputSender {
   };
 
   uint64_t enqueue(Item&& item);
+  // #1707: release the deselected network destinations a Stop is waiting on,
+  // when the worker has been stuck in ANOTHER call (not a Stop) for
+  // kWedgedWorkerMs. Caller holds queueMutex. The interrupt is issued under it
+  // (#1724 review), so the wedged call cannot finish between the check and the
+  // interrupt and leave the next Stop hard; the inner interrupt is non-blocking
+  // by contract and never takes this mutex.
+  static void interruptWedgedStopsLocked(State& state, const std::vector<std::string>& selected);
   static void writerLoop(std::shared_ptr<State> state);
   static void refreshSessionSummary(OutputSenderSession& session);
 
