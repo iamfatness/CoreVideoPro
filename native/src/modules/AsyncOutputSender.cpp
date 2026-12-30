@@ -55,13 +55,13 @@ AsyncOutputSender::~AsyncOutputSender() {
 }
 
 namespace {
-// #1718: a worker call past this is named in the log.
-constexpr auto kSlowWorkerCall = std::chrono::milliseconds(1000);
 int64_t steadyNow100ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
 }
 // #1683: samples (interleaved) erased from the FRONT of a block move its start time.
+// #1718: a worker call past this is named in the log.
+constexpr auto kSlowWorkerCall = std::chrono::milliseconds(1000);
 int64_t advance100ns(size_t erasedInterleaved, int channels, int sampleRate) {
   const auto frames = static_cast<int64_t>(erasedInterleaved / static_cast<size_t>((std::max)(1, channels)));
   return frames * 10'000'000LL / (std::max)(1, sampleRate);
@@ -466,10 +466,10 @@ void AsyncOutputSender::writerLoop(std::shared_ptr<State> state) {
       }
       item = std::move(state->queue.front());
       state->queue.pop_front();
+      state->workerSeq = item.seq;
       state->workerBusy = true;
       state->workerKind = item.kind;
       state->workerStarted = std::chrono::steady_clock::now();
-      state->workerSeq = item.seq;
     }
 
     OutputSenderSession fresh;
