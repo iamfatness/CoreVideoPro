@@ -575,5 +575,8 @@ TEST(AsyncOutputSender, RemovingTheStreamDestinationNeverInterruptsNdi) {
   EXPECT_EQ(raw->starts["ndi"], 1);
   EXPECT_EQ(raw->starts["rtmp"], 2);
   EXPECT_EQ(std::find(raw->interrupted.begin(), raw->interrupted.end(), "ndi"), raw->interrupted.end());
-  EXPECT_NE(std::find(raw->interrupted.begin(), raw->interrupted.end(), "rtmp"), raw->interrupted.end());
+  // #1707: removing rtmp from an idle writer stops it through its sync (the
+  // graceful path), not by an interrupt; only a writer stuck 1 s in another call
+  // is interrupted (AsyncOutputSender.StopInterruptsEveryRemovedNetworkDestinationIncludingHls).
+  EXPECT_EQ(std::find(raw->interrupted.begin(), raw->interrupted.end(), "rtmp"), raw->interrupted.end());
 }
