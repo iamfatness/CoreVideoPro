@@ -1118,6 +1118,8 @@ struct OutputSupervisorState {
   // TRUE = this destination's media path runs inside corevideo-native.exe and a
   // wedge in it cannot be released (NDI today). Published so the residual risk
   // is visible in a bundle instead of being an implementation detail.
+  // #1718: the writer is stuck while the transport delivers (reported, not restarted).
+  bool writerStalled = false;
   bool inProcessRisk = false;
   bool interruptible = false;
 };
@@ -2349,6 +2351,12 @@ class IOutputSender {
   // release a sender stuck in pipe/network I/O. Implementations should only
   // interrupt the transport here; normal state cleanup remains in sync().
   virtual void interrupt(const std::string&) {}
+  // #1718: bytes this destination's transport has taken, read without the
+  // sender's writer thread and without blocking (atomics only), so a supervisor
+  // can tell a stuck writer from a dead stream. -1: not known for this sender.
+  [[nodiscard]] virtual std::int64_t liveTransportProgressUnits(const std::string& /*destination*/) const {
+    return -1;
+  }
   // Test-only queue/encode-path seams are NOT on this interface: they live on
   // IBitstreamQueueTestAccess (BitstreamQueueTestAccess.h), reached through
   // createRtmpOutputSenderForTest() (#611).

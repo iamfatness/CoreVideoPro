@@ -188,6 +188,10 @@ void SupervisedOutputSender::interrupt(const std::string& destination) {
   if (child_) child_->interrupt(destination);
 }
 
+std::int64_t SupervisedOutputSender::liveTransportProgressUnits(const std::string& destination) const {
+  return child_ ? child_->liveTransportProgressUnits(destination) : -1;
+}
+
 DestinationGeneration SupervisedOutputSender::currentGeneration(const std::string& destination) const {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = destinations_.find(destination);
@@ -228,6 +232,7 @@ std::vector<DestinationSupervisorReport> SupervisedOutputSender::report() const 
     entry.reason = record.reason;
     entry.inProcessRisk = record.traits.inProcess;
     entry.interruptible = record.traits.interruptible;
+    entry.writerStalled = record.writerStalled;
     out.push_back(std::move(entry));
   }
   return out;
@@ -256,6 +261,14 @@ void SupervisedOutputSender::applyReportsTo(OutputSenderSession& session) const 
     state.failureClass = match->failureClass;
     state.reason = match->reason;
     state.inProcessRisk = match->inProcessRisk;
+    state.writerStalled = match->writerStalled;
+    if (match->writerStalled) {
+      // #1718: loud on the destination itself, not only in the supervisor block.
+      sender.status = "warning";
+      if (sender.destinationHealth != "failed") sender.destinationHealth = "warning";
+      sender.lastResultCode = "writer-stalled";
+      sender.warning = match->reason;
+    }
     state.interruptible = match->interruptible;
     sender.supervisor = state;
     if (match->gaveUp) {
@@ -301,6 +314,7 @@ void SupervisedOutputSender::evaluate() {
     double elapsedMs = 0;
   };
   std::vector<PendingAction> actions;
+  std::vector<std::string> stallLogs;  // #1718: written after the lock is released
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -348,8 +362,19 @@ void SupervisedOutputSender::evaluate() {
       observation.lastResultCode = record.lastResultCode;
       observation.lastError = record.lastError;
       observation.nowMs = now;
+      // #1718: live, without the destination's writer thread (atomics only).
+      observation.transportUnits = child_ ? child_->liveTransportProgressUnits(name) : -1;
 
       const auto decision = record.policy.observe(observation);
+      // #1718: a stuck writer on a delivering transport is reported, loudly, once
+      // per episode; it is not restarted.
+      if (decision.writerStalled && !record.writerStallReported) {
+        record.writerStallReported = true;
+        stallLogs.push_back(name + ": " + decision.reason);
+      } else if (!decision.writerStalled) {
+        record.writerStallReported = false;
+      }
+      record.writerStalled = decision.writerStalled;
       record.healthy = decision.healthy;
       record.failureClass = toString(decision.failureClass);
       if (!decision.reason.empty()) record.reason = decision.reason;
@@ -371,6 +396,9 @@ void SupervisedOutputSender::evaluate() {
       }
     }
   }
+
+  for (const auto& line : stallLogs)
+    ::corevideo::core::nativeLogf("[outputSupervisor] %s NOT restarting %s\n", label().c_str(), line.c_str());
 
   // 3. Adapter calls happen with NO supervisor lock held and on the supervisor's
   //    own thread — never the render tick, never under coreMutex, never a spawn

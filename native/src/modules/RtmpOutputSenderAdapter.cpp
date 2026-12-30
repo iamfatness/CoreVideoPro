@@ -1277,6 +1277,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 #endif
   }
 
+  // #1718 review: VIDEO payload only, the same measure as acceptedUnits (the GPU
+  // path's complete access units, the raw path's frame bytes). Not stdin bytes:
+  // those include the TS audio and PAT/PMT, which keep flowing when the video
+  // path is wedged, and would vouch for a stream that delivers no picture.
+  std::int64_t liveTransportProgressUnits(const std::string& destination) const override {
+    if (destination != protocol_.destination) return -1;
+    return muxVideoPayloadBytes_.load(std::memory_order_relaxed) +
+           rawVideoBytesWritten_.load(std::memory_order_relaxed);
+  }
+
   const char* diagnosticStage() const override {
     return activeStage_.load(std::memory_order_relaxed);
   }
@@ -1831,6 +1841,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     startRefusedInadmissible_ = false;
     firstBitstreamToFfmpeg_.store(false, std::memory_order_release);
     muxVideoPayloadBytes_.store(0, std::memory_order_relaxed);
+    rawVideoBytesWritten_.store(0, std::memory_order_relaxed);
     muxVideoPackets_.store(0, std::memory_order_relaxed);
     muxVideoMbps_.store(0, std::memory_order_relaxed);
     muxVideoFps_.store(0, std::memory_order_relaxed);
@@ -3431,6 +3442,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       data += written;
       remaining -= written;
       stdinBytesWritten_.fetch_add(written, std::memory_order_relaxed);
+      rawVideoBytesWritten_.fetch_add(written, std::memory_order_relaxed);
     }
     return true;
 #else
@@ -3494,6 +3506,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       data += written;
       remaining -= static_cast<size_t>(written);
       stdinBytesWritten_.fetch_add(written, std::memory_order_relaxed);
+      rawVideoBytesWritten_.fetch_add(written, std::memory_order_relaxed);
     }
     return true;
 #endif
@@ -4346,6 +4359,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // measurement behind OutputSender::bytesSent.
   std::atomic<std::int64_t> stdinBytesWritten_{0};
   std::atomic<std::int64_t> muxVideoPayloadBytes_{0};
+  std::atomic<std::int64_t> rawVideoBytesWritten_{0};  // #1718: raw-path frame bytes, for live progress
   std::atomic<std::int64_t> muxVideoPackets_{0};
   std::atomic<double> muxVideoMbps_{0};
   std::atomic<double> muxVideoFps_{0};

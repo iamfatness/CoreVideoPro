@@ -76,6 +76,35 @@ test TU compiled against the OLD struct. The symptom was NOT a link error — it
 someone else's code. **After changing a widely-included struct, rebuild with `--clean-first`
 before believing any crash you see.**
 
+## A stuck writer is not a dead stream (#1718)
+
+The 5 s stall rule judges `acceptedUnits`, which comes from the destination's
+snapshot. `AsyncOutputSender`'s writer thread publishes that snapshot, so a writer
+stuck in one call freezes it while the transport keeps delivering. The #1716
+drill had exactly that: the SRT receiver got every picture while the snapshot
+stood still for about 10 s. The supervisor restarted that working stream, and
+the reconnect failed, because an SRT listener takes one caller.
+
+Each cycle the supervisor now also reads `liveTransportProgressUnits()`, straight
+from the sender's atomics without the writer thread (`-1` for a sender that cannot
+say). It counts VIDEO payload only: the GPU path's complete access units, the raw
+path's frame bytes. That is the same measure as `acceptedUnits`. It does not count
+stdin bytes, because audio and PAT/PMT keep flowing into stdin when the video
+path is wedged. If the snapshot is stale past 5 s but the video payload grew
+within the last second, it is a stuck writer and nothing is restarted, **for at
+most 30 s** (`kStalledWriterCeilingMs`). Past that the ordinary fault is armed
+and the destination is restarted whatever the transport says:
+
+- the decision is `writerStalled`, and `outputSupervisor.writerStalled` is set
+  in the snapshot;
+- the sender shows `status=warning`, `lastResultCode=writer-stalled`, and a
+  warning naming how long it has been stalled;
+- the log gets one line per episode: `[outputSupervisor] ... NOT restarting`.
+
+When the transport's video stops too, or the stall passes 30 s, the destination
+is restarted. A stuck worker call over 1 s is named with its stage and duration by
+`AsyncOutputSender` (`[asyncOutput] SLOW worker call`).
+
 ## Behind (#1683)
 
 Each `AsyncOutputSender` worker counts the syncs submitted to it and the syncs it applied over

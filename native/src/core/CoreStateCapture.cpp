@@ -3385,6 +3385,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"failureClass", supervisor.failureClass},
           {"reason", supervisor.reason},
           {"inProcessRisk", supervisor.inProcessRisk},
+          {"writerStalled", supervisor.writerStalled},
           {"interruptible", supervisor.interruptible},
       });
     }
