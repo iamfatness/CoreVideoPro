@@ -987,6 +987,53 @@ class CountedSwitchRepeats(unittest.TestCase):
         self.assertEqual(judge.apply_counted_repeats(self.verdict(ids), ids, None)['repeated'], 1)
 
 
+class FormatChangeLoss(unittest.TestCase):
+    """Owner ruling 2026-12-29 23:05: loss inside a live canvas change is accepted and named
+    ("format change: N lost (accepted)"); it does not fail the row. Outside every window, or
+    anything that is not loss (a black frame, a reorder), still fails."""
+
+    switch = staticmethod(CountedSwitchRepeats.switch)
+    verdict = staticmethod(CountedSwitchRepeats.verdict)
+
+    def batch_shape(self):
+        # 20261229-222020-v160batch at the 4K -> 1080 change: 12986 held 6 times, then 12989
+        # (12987 and 12988 lost): more repeats than the identities they replace, refused as a hold.
+        return list(range(12900, 12987)) + [12986] * 6 + list(range(12989, 13100))
+
+    def test_the_batch_drills_canvas_change_loss_is_accepted_and_named(self):
+        ids = self.batch_shape()
+        switches = [self.switch(12948, 13124, 5, 11)]
+        refused = judge.apply_counted_repeats(self.verdict(ids), ids, judge.switch_held_deliveries(switches))
+        self.assertIn('holdExcuseRefused', refused)
+        accepted = judge.accept_format_change_loss(refused, ids, switches)
+        self.assertEqual((accepted['missing'], accepted['repeated']), (0, 0))
+        self.assertEqual((accepted['formatChangeLost'], accepted['formatChangeRepeats']), (2, 6))
+        self.assertIn('formatChangeExcuseRefused', accepted)
+        row = judge.recording_row('Program recording', 'program', accepted, 'program.json', True)
+        self.assertEqual(row['status'], 'PASS')
+        self.assertIn('format change: 2 lost (accepted), 6 held', row['reason'])
+
+    def test_loss_outside_every_canvas_change_still_fails(self):
+        ids = self.batch_shape()
+        switches = [self.switch(13050, 13090, 5, 11)]  # the window misses the loss
+        verdict = judge.accept_format_change_loss(self.verdict(ids), ids, switches)
+        self.assertEqual(verdict['missing'], 2)
+        self.assertEqual(judge.recording_row('Program recording', 'program', verdict, 'program.json', True)['status'], 'FAIL')
+
+    def test_a_black_frame_or_a_reorder_is_never_format_change_loss(self):
+        ids = self.batch_shape()
+        switches = [self.switch(12948, 13124, 5, 11)]
+        for extra in ({'invalid': 1}, {'reordered': 1}):
+            verdict = judge.accept_format_change_loss(self.verdict(ids, **extra), ids, switches)
+            self.assertEqual(verdict['missing'], 2, extra)
+            self.assertEqual(judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)['status'], 'FAIL')
+
+    def test_a_clean_or_counted_verdict_is_left_alone(self):
+        ids = list(range(100, 300))
+        clean = self.verdict(ids)
+        self.assertIs(judge.accept_format_change_loss(clean, ids, [self.switch(150, 250, 0, 0)]), clean)
+
+
 class CountedCameraRepeats(unittest.TestCase):
     def test_a_counted_camera_repeat_passes_and_an_uncounted_one_fails(self):
         samples = [{'sample': i + 1, 'arrivalHostUs': 1000 + i, 'identity': ident}
