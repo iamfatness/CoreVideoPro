@@ -122,6 +122,11 @@ class AsyncOutputSender final : public IOutputSender {
     // Review of #1688: Program audio erased by the 5 s backlog cap (100 ns), never silent.
     std::atomic<int64_t> droppedAudio100ns{0};
     std::chrono::steady_clock::time_point lastAudioDropLog{};
+    // #1718: the worker call now running, and the last one named as slow, so a
+    // call over 1 s is logged once while it runs (with its live stage) and once
+    // when it ends (with its duration).
+    uint64_t workerSeq = 0;
+    uint64_t slowCallLoggedSeq = 0;
     void noteAudioDroppedLocked(size_t erasedInterleaved, int channels, int sampleRate);
     int64_t syncsSubmittedInWindow = 0, syncsAppliedInWindow = 0;
     int64_t syncsSubmittedLastSecond = 0, syncsAppliedLastSecond = 0;
