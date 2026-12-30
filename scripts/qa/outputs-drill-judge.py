@@ -120,6 +120,28 @@ def render_size_row(evidence_path):
 STREAM_DESTINATIONS = ('rtmp', 'srt', 'hls')
 
 
+def refuse_hold_excuse(verdict, reason, **where):
+    """The all-or-nothing hold excuse was tried and refused: a copy of the verdict (counts
+    unchanged, so the row still fails) that names the anomaly that blocked it. `where`
+    locates it: frame (index of the decoded picture), identity, window."""
+    refused = dict(verdict)
+    refused['holdExcuseRefused'] = dict({'reason': reason}, **where)
+    return refused
+
+
+def hold_excuse_refusal_text(verdict):
+    """One line for the row's reason, or None when no excuse was refused."""
+    refused = verdict.get('holdExcuseRefused') if isinstance(verdict, dict) else None
+    if not refused:
+        return None
+    where = ', '.join(f'{key}={value}' for key, value in refused.items() if key != 'reason')
+    return 'hold excuse refused: ' + str(refused.get('reason')) + (f' ({where})' if where else '')
+
+
+def first_invalid_frame(identities):
+    return next((index for index, identity in enumerate(identities or []) if identity is None), None)
+
+
 def apply_counted_switch_holds(verdict, identities, switches):
     """#1612 + owner ruling #1038 ("held frames pass when COUNTED"), applied to the stream
     at a live canvas switch (windows: Program frame numbers from just before the switch to
@@ -139,24 +161,27 @@ def apply_counted_switch_holds(verdict, identities, switches):
     exactly the pictures it counted as absorbed (videoPicture.absorbedFrames); a pre-#1684
     gap with no repeat counts as a hold when no repeats were seen. A duplicate and a
     separate drop that the sender did not count stay failures, as does any other repeat or
-    miss, a reorder or an invalid (black) frame. Returns the verdict unchanged, or a copy
-    with missing and repeated reduced to 0 and heldExcused / heldRepeatsExcused /
-    absorbedExcused / heldWindows recorded. Pure."""
+    miss, a reorder or an invalid (black) frame. Returns the verdict unchanged (nothing to
+    excuse), a copy with missing and repeated reduced to 0 and heldExcused /
+    heldRepeatsExcused / absorbedExcused / heldWindows recorded, or a refused copy
+    (refuse_hold_excuse: counts unchanged, holdExcuseRefused names the anomaly). Pure."""
     if not isinstance(verdict, dict) or _judge_error(verdict) or not switches:
-        return verdict
-    if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
         return verdict
     if not verdict.get('missing') and not verdict.get('repeated'):
         return verdict
+    for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips'):
+        if verdict.get(key):
+            where = {'frame': first_invalid_frame(identities)} if key == 'invalid' else {}
+            return refuse_hold_excuse(verdict, f'{key}={verdict.get(key)}: only counted repeats and misses are excused', **where)
     if verdict.get('decoderComplete') is False or verdict.get('decoderErrors'):
-        return verdict
+        return refuse_hold_excuse(verdict, 'the decoder did not complete cleanly: ' + str(verdict.get('decoderErrors') or 'incomplete'))
     windows = []
     for switch in switches:
         before, after = switch.get('before') or {}, switch.get('after') or {}
         lo = (before.get('programFrame') or {}).get('number')
         hi = (after.get('programFrame') or {}).get('number')
         if not isinstance(lo, int) or not isinstance(hi, int) or hi < lo:
-            return verdict
+            return refuse_hold_excuse(verdict, 'a live canvas switch has no Program frame range', window=f'{lo}..{hi}')
         counted, absorbed = 0, 0
         for destination in STREAM_DESTINATIONS:
             b = ((before.get('senders') or {}).get(destination) or {})
@@ -172,11 +197,12 @@ def apply_counted_switch_holds(verdict, identities, switches):
     def window_of(first, last):
         return next((w for w in windows if w['from'] <= first and last <= w['to']), None)
 
-    previous, run = None, 0
-    for identity in identities:
+    previous, run, run_start = None, 0, None
+    for index, identity in enumerate(identities):
         if identity is None:
             continue
         if previous is not None and identity == previous:
+            run_start = index if not run else run_start
             run += 1
             continue
         if previous is not None:
@@ -184,35 +210,47 @@ def apply_counted_switch_holds(verdict, identities, switches):
             if run:
                 home = window_of(previous, identity)
                 if home is None:
-                    return verdict  # a repeat outside every switch window
+                    return refuse_hold_excuse(verdict, 'a repeat outside every live canvas switch window',
+                                              frame=run_start, identity=previous, repeats=run)
                 if jump == run:
                     home['holdRepeats'] += run      # stands in for exactly its missed slots
                     home['replacedMissing'] += run
                 elif jump == 0:
                     home['gridRepeats'] += run      # a grid move forward: a slot with no new frame
                 else:
-                    return verdict  # the run does not stand in for exactly its missed slots
+                    return refuse_hold_excuse(verdict, f'{run} repeat(s) followed by a jump of {jump}: not a counted hold',
+                                              frame=run_start, identity=previous)
                 run = 0
             elif jump > 0:
                 home = window_of(previous, identity)
                 if home is None:
-                    return verdict  # a miss outside every switch window
+                    return refuse_hold_excuse(verdict, f'{jump} missing identities outside every live canvas switch window',
+                                              frame=index, identity=identity, after=previous)
                 home['unpairedMissing'] += jump
         previous = identity
     if run:
-        return verdict  # repeats at the very end: no following identity proves what they replaced
+        return refuse_hold_excuse(verdict, 'repeats at the very end: no following identity proves what they replaced',
+                                  frame=run_start, identity=previous, repeats=run)
     for w in windows:
         repeats = w['holdRepeats'] + w['gridRepeats']
+        window = f"{w['from']}..{w['to']}"
         if repeats:
             # #1684: every repeat counted as a hold, every unpaired miss counted as absorbed.
             if repeats != w['counted'] or w['unpairedMissing'] != w['absorbed']:
-                return verdict
+                return refuse_hold_excuse(
+                    verdict, f"window repeats {repeats} vs counted holds {w['counted']}, unpaired misses "
+                             f"{w['unpairedMissing']} vs counted absorbed {w['absorbed']}", window=window)
         elif w['unpairedMissing'] != w['counted'] + w['absorbed']:
-            return verdict  # pre-#1684: a counted hold was a gap with no repeat
+            # pre-#1684: a counted hold was a gap with no repeat
+            return refuse_hold_excuse(
+                verdict, f"window misses {w['unpairedMissing']} vs counted {w['counted']} + absorbed {w['absorbed']}",
+                window=window)
     excusedMissing = sum(w['replacedMissing'] + w['unpairedMissing'] for w in windows)
     excusedRepeats = sum(w['holdRepeats'] + w['gridRepeats'] for w in windows)
     if excusedMissing != (verdict.get('missing') or 0) or excusedRepeats != (verdict.get('repeated') or 0):
-        return verdict
+        return refuse_hold_excuse(
+            verdict, f"excused {excusedMissing} missing / {excusedRepeats} repeated, the output has "
+                     f"{verdict.get('missing') or 0} / {verdict.get('repeated') or 0}")
     excusedVerdict = dict(verdict)
     excusedVerdict['missing'] = 0
     excusedVerdict['repeated'] = 0
@@ -260,39 +298,52 @@ def apply_counted_repeats(verdict, identities, windows):
     missing identities it replaced are excused with it.
     Anything else stays: a repeat outside a window, one more than counted, a missing
     identity no counted repeat replaced (a hole), a reorder or an invalid frame.
-    Returns the verdict unchanged, or a copy with repeated and the replaced missing
-    reduced to 0 and heldExcused / heldReplacedMissing / heldWindows recorded. Pure."""
+    Returns the verdict unchanged (nothing to excuse), a copy with repeated and the replaced
+    missing reduced to 0 and heldExcused / heldReplacedMissing / heldWindows recorded, or a
+    refused copy (refuse_hold_excuse: counts unchanged, holdExcuseRefused names the anomaly). Pure."""
     if not isinstance(verdict, dict) or _judge_error(verdict) or not windows:
         return verdict
     if not verdict.get('repeated'):
         return verdict
-    if any(verdict.get(key) for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips')):
-        return verdict
+    for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips'):
+        if verdict.get(key):
+            where = {'frame': first_invalid_frame(identities)} if key == 'invalid' else {}
+            return refuse_hold_excuse(verdict, f'{key}={verdict.get(key)}: only counted repeats are excused', **where)
     windows = [dict(w, judgedRepeated=0) for w in windows]
-    previous, run, replaced = None, 0, 0
-    for identity in identities:
+    previous, run, replaced, run_start = None, 0, 0, None
+    for index, identity in enumerate(identities):
         if identity is None:
             continue
         if previous is not None and identity == previous:
             home = next((w for w in windows if w['from'] <= identity <= w['to']), None)
             if home is None:
-                return verdict  # a repeat outside every switch window
+                return refuse_hold_excuse(verdict, 'a repeat outside every live canvas switch window',
+                                          frame=index, identity=identity)
             home['judgedRepeated'] += 1
+            run_start = index if not run else run_start
             run += 1
             continue
         if run:
             if identity - previous - 1 != run:
-                return verdict  # the run does not stand in for exactly its missed slots
+                return refuse_hold_excuse(
+                    verdict, f'{run} repeat(s) followed by a jump of {identity - previous - 1}: '
+                             'a held repeat must stand in for exactly its missed slots', frame=run_start, identity=previous)
             replaced += run
             run = 0
         previous = identity
     if run:
-        return verdict  # repeats at the very end: no following identity proves what they replaced
-    if any(w['judgedRepeated'] != w['counted'] for w in windows):
-        return verdict
+        return refuse_hold_excuse(verdict, 'repeats at the very end: no following identity proves what they replaced',
+                                  frame=run_start, identity=previous, repeats=run)
+    for w in windows:
+        if w['judgedRepeated'] != w['counted']:
+            return refuse_hold_excuse(verdict, f"window repeats {w['judgedRepeated']} vs counted held deliveries {w['counted']}",
+                                      window=f"{w['from']}..{w['to']}")
     excused = sum(w['judgedRepeated'] for w in windows)
     if excused != verdict.get('repeated') or replaced != (verdict.get('missing') or 0):
-        return verdict  # some other repeat, or a hole no counted repeat replaced
+        # some other repeat, or a hole no counted repeat replaced
+        return refuse_hold_excuse(
+            verdict, f"excused {excused} repeated / {replaced} missing, the output has "
+                     f"{verdict.get('repeated') or 0} / {verdict.get('missing') or 0}")
     excusedVerdict = dict(verdict)
     excusedVerdict['repeated'] = 0
     excusedVerdict['missing'] = 0
@@ -316,8 +367,8 @@ def apply_counted_camera_repeats(camera, samples, start_us, end_us, windows):
     identities = [row.get('identity') if isinstance(row.get('identity'), int) and row.get('identity') >= 0 else None
                   for row in samples if 'sample' in row and start_us <= row.get('arrivalHostUs', -1) <= end_us]
     excused = apply_counted_repeats(camera, identities, windows)
-    if excused is camera:
-        return camera
+    if excused is camera or 'holdExcuseRefused' in excused:
+        return excused
     errors = [e for e in (camera.get('errors') or []) if not e.startswith('Continuity failed')]
     excused['errors'] = errors
     if not errors and excused.get('repeated') == 0 and not excused.get('missing') and not excused.get('reordered'):
@@ -460,6 +511,9 @@ def recording_row(output, kind, verdict, proof, bounded):
             problems.append('decoder did not complete cleanly')
         if not problems:
             problems.append(f"samples={verdict.get('samples')} below the {verdict.get('minimumSeconds')} s minimum")
+        refusal = hold_excuse_refusal_text(verdict)
+        if refusal:
+            problems.append(refusal)
         reason = '; '.join(problems)
     elif not bounded:
         reason = 'whole-file identity range only: no OS camera interval bounded it, so it cannot PASS'
@@ -689,6 +743,27 @@ def bounded_camera_identities(rows, start_us, end_us):
 # output is placed on that clock from its own pixels: offset = identity / fps -
 # native time (NDI timestamp / 1e7, or a video frame's presentation time).
 
+def stream_stop_notes(stop, sink):
+    """Notes on how the stream ended (stream-stop.json, srt-sink-stopped.json; either may be
+    None for an older drill). An SRT stop that held 0 ms or terminated FFmpeg, or a sink that
+    had to be ended, can cut the receiver's last picture short: said, never excused. Pure."""
+    notes = []
+    for sender in (stop or {}).get('senders') or []:
+        last = sender.get('lastStop') or {}
+        if sender.get('destination') == 'srt' and last.get('holdMs') == 0:
+            notes.append('Stream stop: the SRT sender held 0 ms after its last picture (no #1707 receiver hold), '
+                         f"stopMs={last.get('stopMs')}; the receiver's last picture may be cut short")
+        if last.get('ffmpegTerminated') or last.get('drainTimedOut') or last.get('queuedChunksDiscarded'):
+            notes.append(f"Stream stop: {sender.get('destination')} did not flush cleanly (drainTimedOut="
+                         f"{last.get('drainTimedOut')}, discarded={last.get('queuedChunksDiscarded')}, "
+                         f"ffmpegTerminated={last.get('ffmpegTerminated')})")
+    if stop is not None and not stop.get('stopped'):
+        notes.append('Stream stop: no stop record from the sender within 15 s')
+    if sink is not None and sink.get('killed'):
+        notes.append('Stream stop: the SRT sink did not reach EOF and was ended; its last packet may be cut short')
+    return notes
+
+
 def ndi_capture_rows(ndjson):
     """(summary, rows) of an ndi-receive.py capture, or raise ValueError with the reason."""
     ndjson = pathlib.Path(ndjson)
@@ -816,6 +891,31 @@ def timeline_frames(intervals):
     return math.floor(min(starts) * fps), math.ceil(max(ends) * fps)
 
 
+CONNECT_DUPLICATE_ROWS = 2  # at most this many leading copies of the first frame are dropped
+
+
+def drop_duplicate_deliveries(rows):
+    """(kept, dropped) of an ndi-receive.py capture. At connect only: up to
+    CONNECT_DUPLICATE_ROWS rows right after the first, before the first distinct frame,
+    whose qaIdentity AND timecode both equal the first row's are the receiver being handed
+    the frame it connected on again (20261229-170033-1718-repro1 rows 0 and 1). They are
+    dropped and listed. Anywhere later the same pair is judged as sent: a repeat, under the
+    zero-tolerance gate (a held repeat carries a new timecode, #1688). Pure."""
+    rows = list(rows)
+    if not rows:
+        return rows, []
+    first = rows[0]
+    identity, timecode = first.get('qaIdentity'), first.get('timecode')
+    if not isinstance(identity, int) or not isinstance(timecode, int):
+        return rows, []
+    dropped, index = [], 1
+    while (index < len(rows) and index <= CONNECT_DUPLICATE_ROWS
+           and rows[index].get('qaIdentity') == identity and rows[index].get('timecode') == timecode):
+        dropped.append({'row': index, 'qaIdentity': identity, 'timecode': timecode})
+        index += 1
+    return [first] + rows[index:], dropped
+
+
 def ndi_identity_verdict(summary, rows, span):
     """Per-frame identity of the NDI Program capture from its QA counter, zero tolerance
     (the recording-pixel-verdict.py counts). `span` is the (first, last) frame the
@@ -828,6 +928,7 @@ def ndi_identity_verdict(summary, rows, span):
         return {'error': f"receive summary says {summary.get('frames')} frames, the index has {len(rows)}"}
     if any('qaIdentity' not in row for row in rows):
         return {'error': 'capture rows carry no qaIdentity (ndi-receive.py too old)'}
+    rows, duplicates = drop_duplicate_deliveries(rows)
     invalid = repeated = missing = reordered = 0
     first = last = previous = None
     for row in rows:
@@ -844,7 +945,8 @@ def ndi_identity_verdict(summary, rows, span):
         last = previous = identity
     covers = span is not None and first is not None and first <= span[0] and last >= span[1]
     return {'samples': len(rows), 'firstIdentity': first, 'lastIdentity': last, 'invalid': invalid, 'repeated': repeated,
-            'missing': missing, 'reordered': reordered, 'span': list(span) if span else None, 'covers': covers}
+            'missing': missing, 'reordered': reordered, 'span': list(span) if span else None, 'covers': covers,
+            'duplicateDeliveriesDropped': duplicates}
 
 
 def ndi_program_row(verdict, proof):
@@ -858,14 +960,23 @@ def ndi_program_row(verdict, proof):
     first, last = verdict.get('firstIdentity'), verdict.get('lastIdentity')
     expected = (last - first + 1) if isinstance(first, int) and isinstance(last, int) else None
     problems = [f'{key}={verdict[key]}' for key in ('invalid', 'repeated', 'missing', 'reordered') if verdict.get(key)]
+    refusal = hold_excuse_refusal_text(verdict)
+    if problems and refusal:
+        problems.append(refusal)
+    duplicates = verdict.get('duplicateDeliveriesDropped') or []
+    duplicate_note = (f"dropped {len(duplicates)} duplicate delivery at connect (rows "
+                      f"{', '.join(str(d['row']) for d in duplicates)}: same identity and timecode as row 0)"
+                      if duplicates else None)
     if problems:
-        status, reason = FAIL, '; '.join(problems)
+        status, reason = FAIL, '; '.join(problems + ([duplicate_note] if duplicate_note else []))
     elif not verdict.get('covers'):
         status = NOT_JUDGED
         reason = (f"capture spans frames {first}..{last}, the graphics timeline needs {verdict.get('span')}"
                   if verdict.get('span') else 'no graphics timeline to bound the capture (graphics/intervals.json missing)')
     else:
         status, reason = PASS, None
+    if status != FAIL and duplicate_note:
+        reason = duplicate_note if reason is None else reason + '; ' + duplicate_note
     return {'output': output, 'kind': 'ndi-program', 'sourceId': None, 'status': status, 'expected': expected,
             'decoded': verdict.get('samples'), 'missing': verdict.get('missing'), 'repeated': verdict.get('repeated'),
             'reordered': verdict.get('reordered'), 'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}
@@ -950,7 +1061,7 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
         if switches_path.exists():
             # #1674: NDI sends the buffer's held repeats too; excuse exactly the counted ones.
             identities = [row.get('qaIdentity') if isinstance(row.get('qaIdentity'), int) else None
-                          for row in loaded['program'][1]]
+                          for row in drop_duplicate_deliveries(loaded['program'][1])[0]]
             identity = apply_counted_repeats(identity, identities, switch_held_deliveries(read_json(switches_path)))
         ndi_row = ndi_program_row(identity, proof)
     else:
@@ -1264,6 +1375,13 @@ def run(evidence):
                      'basis': 'Independent OS receiver arrivals within the declared QPC interval'})
     if bounds is None:
         notes.append('Program recording and stream judged over their whole files: no OS camera interval was available to bound them.')
+    if enabled.get('stream'):
+        stop_path, sink_path = evidence / 'stream-stop.json', evidence / 'srt-sink-stopped.json'
+        try:
+            notes.extend(stream_stop_notes(read_json(stop_path) if stop_path.exists() else None,
+                                           read_json(sink_path) if sink_path.exists() else None))
+        except ValueError as error:
+            notes.append(f'stream stop records unreadable: {error}')
     first, last = (bounds[0], bounds[1]) if bounds else (None, None)
 
     # #1612: the mismatch configurations. Each output is judged at its own render size, its
@@ -1295,10 +1413,10 @@ def run(evidence):
         switches_path = evidence / 'canvas-switches.json'
         if live and switches_path.exists():
             excused = apply_counted_repeats(verdict, program_identities, switch_held_deliveries(read_json(switches_path)))
-            if excused is not verdict:
+            if excused is not verdict and 'holdExcuseRefused' not in excused:
                 save('program-counted-holds.json', {'heldExcused': excused['heldExcused'], 'windows': excused['heldWindows'],
                      'rule': '#1674: a missed Program slot is a counted held repeat (#1038)'})
-                verdict = excused
+            verdict = excused
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
@@ -1345,10 +1463,10 @@ def run(evidence):
             switches_path = evidence / 'canvas-switches.json'
             if live and switches_path.exists():
                 excused = apply_counted_switch_holds(verdict, stream_identities, read_json(switches_path))
-                if excused is not verdict:
+                if excused is not verdict and 'holdExcuseRefused' not in excused:
                     save('stream-counted-holds.json', {'heldExcused': excused['heldExcused'],
                          'windows': excused['heldWindows'], 'rule': 'owner ruling #1038: held frames pass when counted'})
-                    verdict = excused
+                verdict = excused
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
 
     if graphics_ftb:

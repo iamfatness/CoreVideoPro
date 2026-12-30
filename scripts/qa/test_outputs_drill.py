@@ -234,6 +234,15 @@ def ndi_rows(identities, offset=-1_700_000_000.0, key=False, black=(), on=(), fp
     return rows
 
 
+def held_on_new_timecodes(rows, fps=60):
+    """A real held repeat goes out in its own slot (#1688): a new timecode one frame on from
+    the previous row's, unlike a duplicate delivery of the same frame (same timecode)."""
+    for previous, row in zip(rows, rows[1:]):
+        if row['qaIdentity'] is not None and row['qaIdentity'] == previous['qaIdentity']:
+            row['timecode'] = previous['timecode'] + 10_000_000 // fps
+    return rows
+
+
 def ndi_summary(rows, dropped=0, complete=True, box=None):
     return {'schema': 'ndi-receive-summary-v1', 'frames': len(rows), 'droppedVideoFrames': dropped, 'complete': complete,
             'error': None if complete else 'connection lost', 'bounds': [box] if box else []}
@@ -241,6 +250,56 @@ def ndi_summary(rows, dropped=0, complete=True, box=None):
 
 class GraphicsFtbRows(unittest.TestCase):
     SPAN = (104, 140)
+
+    def test_a_duplicate_delivery_at_connect_is_dropped_and_listed(self):
+        # 20261229-170033-1718-repro1: rows 0 and 1 carried the same identity AND timecode.
+        rows = ndi_rows([100] + list(range(100, 166)))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual((verdict['repeated'], verdict['samples']), (0, 66))
+        self.assertEqual(verdict['duplicateDeliveriesDropped'],
+                         [{'row': 1, 'qaIdentity': 100, 'timecode': rows[0]['timecode']}])
+        row = judge.ndi_program_row(verdict, 'p')
+        self.assertEqual(row['status'], 'PASS')
+        self.assertIn('dropped 1 duplicate delivery at connect (rows 1', row['reason'])
+
+    def test_a_mid_run_duplicate_is_never_dropped(self):
+        # Same identity AND timecode in the middle of the capture: judged as sent, a repeat.
+        rows = ndi_rows(list(range(100, 131)) + [130] + list(range(131, 166)))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual((verdict['repeated'], verdict['duplicateDeliveriesDropped']), (1, []))
+        row = judge.ndi_program_row(verdict, 'p')
+        self.assertEqual((row['status'], row['repeated']), ('FAIL', 1))
+
+    def test_only_two_connect_duplicates_are_dropped(self):
+        rows = ndi_rows([100, 100, 100, 100] + list(range(101, 166)))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual([d['row'] for d in verdict['duplicateDeliveriesDropped']], [1, 2])
+        self.assertEqual(verdict['repeated'], 1)  # the third copy is judged
+        self.assertEqual(judge.ndi_program_row(verdict, 'p')['status'], 'FAIL')
+
+    def test_a_held_repeat_with_a_new_timecode_is_still_a_repeat(self):
+        rows = held_on_new_timecodes(ndi_rows(list(range(100, 131)) + [130] + list(range(132, 166))))
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        self.assertEqual((verdict['repeated'], verdict['missing']), (1, 1))
+        self.assertEqual(verdict['duplicateDeliveriesDropped'], [])
+        kept, dropped = judge.drop_duplicate_deliveries(rows)
+        self.assertEqual((len(kept), dropped), (len(rows), []))
+
+    def test_a_duplicate_is_dropped_before_the_counted_hold_excuse(self):
+        # One duplicate at connect plus one counted held repeat: only the duplicate goes; the
+        # counted repeat is then excused exactly (it was refused while the duplicate counted).
+        rows = ndi_rows([100] + list(range(100, 131)) + [130] + list(range(132, 166)))
+        held_on_new_timecodes(rows[1:])  # the held 130 only; rows 0 and 1 stay a duplicate delivery
+        windows = judge.switch_held_deliveries([CountedSwitchRepeats.switch(120, 150, 0, 1)])
+        verdict = judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN)
+        identities = [r['qaIdentity'] for r in judge.drop_duplicate_deliveries(rows)[0]]
+        excused = judge.apply_counted_repeats(verdict, identities, windows)
+        self.assertNotIn('holdExcuseRefused', excused)
+        self.assertEqual((excused['repeated'], excused['missing'], excused['heldExcused']), (0, 0, 1))
+        raw = [r['qaIdentity'] for r in rows]
+        undeduplicated = dict(verdict, repeated=2)
+        refused = judge.apply_counted_repeats(undeduplicated, raw, windows)
+        self.assertEqual(refused['holdExcuseRefused']['frame'], 1)
 
     def test_ndi_program_is_judged_per_frame(self):
         rows = ndi_rows(range(100, 166))
@@ -252,7 +311,7 @@ class GraphicsFtbRows(unittest.TestCase):
                  'repeated=1': list(range(100, 131)) + list(range(130, 166)),
                  'reordered=1': list(range(100, 130)) + [131, 130] + list(range(132, 166))}
         for expected, identities in cases.items():
-            rows = ndi_rows(identities)
+            rows = held_on_new_timecodes(ndi_rows(identities))
             row = judge.ndi_program_row(judge.ndi_identity_verdict(ndi_summary(rows), rows, self.SPAN), 'p')
             self.assertEqual(row['status'], 'FAIL', (expected, row))
             self.assertIn(expected, row['reason'])
@@ -895,6 +954,31 @@ class CountedSwitchRepeats(unittest.TestCase):
         verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
         self.assertEqual(verdict['repeated'], 1)
 
+    def test_a_refused_excuse_names_the_anomaly(self):
+        # A repeat outside every window: refused, the frame and identity named in the row.
+        ids = self.HELD_TWICE
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(250, 290, 0, 2)))
+        refused = verdict['holdExcuseRefused']
+        self.assertEqual((refused['frame'], refused['identity']), (101, 200))
+        self.assertIn('outside every live canvas switch window', refused['reason'])
+        row = judge.recording_row('Program recording', 'program', verdict, 'p.json', True)
+        self.assertEqual(row['status'], 'FAIL')
+        self.assertIn('hold excuse refused: a repeat outside every live canvas switch window (frame=101, identity=200)', row['reason'])
+        # More repeats than counted: the window and both counts are named.
+        verdict = judge.apply_counted_repeats(self.verdict(ids), ids, self.windows(self.switch(190, 250, 0, 1)))
+        self.assertEqual(verdict['holdExcuseRefused']['window'], '190..250')
+        self.assertIn('window repeats 2 vs counted held deliveries 1', verdict['holdExcuseRefused']['reason'])
+        # An invalid frame blocks the excuse; its decoded frame is named.
+        ids = list(range(100, 201)) + [200, 200, None] + list(range(204, 300))
+        verdict = judge.apply_counted_repeats(self.verdict([i for i in ids if i is not None], invalid=1), ids,
+                                               self.windows(self.switch(190, 250, 0, 2)))
+        self.assertEqual(verdict['holdExcuseRefused']['frame'], 103)
+        self.assertIn('invalid=1', verdict['holdExcuseRefused']['reason'])
+        # Nothing to excuse: no refusal recorded.
+        clean = list(range(100, 300))
+        self.assertNotIn('holdExcuseRefused', judge.apply_counted_repeats(self.verdict(clean), clean,
+                                                                          self.windows(self.switch(190, 250, 0, 0))))
+
     def test_an_older_build_without_the_counter_is_not_excused(self):
         old = {'before': {'programFrame': {'number': 190}, 'programBuffer': {}},
                'after': {'programFrame': {'number': 250}, 'programBuffer': {}}}
@@ -1039,6 +1123,24 @@ class NdiSenderJudge(unittest.TestCase):
         self.assertEqual(judge.ndi_sender_row(judge.ndi_sender_verdict(old, 0, 100), 'p')['status'], 'NOT JUDGED')
 
 
+class StreamStopNotes(unittest.TestCase):
+    def test_a_clean_graceful_srt_stop_says_nothing(self):
+        stop = {'stopped': True, 'senders': [{'destination': 'srt', 'lastStop': {
+            'holdMs': 750, 'stopMs': 1310, 'drainTimedOut': False, 'queuedChunksDiscarded': 0, 'ffmpegTerminated': False}}]}
+        self.assertEqual(judge.stream_stop_notes(stop, {'exitedAtEof': True, 'killed': False}), [])
+
+    def test_a_cut_short_stop_is_said(self):
+        # 20261229-170033-1718-repro1: holdMs=0 stopMs=4 at the core, invalid=1 at the sink.
+        stop = {'stopped': True, 'senders': [{'destination': 'srt', 'lastStop': {
+            'holdMs': 0, 'stopMs': 4, 'drainTimedOut': False, 'queuedChunksDiscarded': 0, 'ffmpegTerminated': False}}]}
+        notes = judge.stream_stop_notes(stop, {'killed': True})
+        self.assertEqual(len(notes), 2, notes)
+        self.assertIn('held 0 ms', notes[0])
+        self.assertIn('did not reach EOF', notes[1])
+        self.assertIn('no stop record', judge.stream_stop_notes({'stopped': False, 'senders': []}, None)[0])
+        self.assertEqual(judge.stream_stop_notes(None, None), [])  # an older drill recorded neither
+
+
 class CountedSwitchHolds(unittest.TestCase):
     """#1612 + owner ruling #1038: at a live canvas switch the stream may hold the previous
     picture over Program frames the sender COUNTED; nothing else is excused."""
@@ -1061,6 +1163,23 @@ class CountedSwitchHolds(unittest.TestCase):
                 'minimumSeconds': 0, 'recordedPixelContinuityPassed': missing == 0}
         base.update(extra)
         return base
+
+    def test_a_truncated_last_packet_refuses_the_excuse_and_says_so(self):
+        # 20261229-170033-1718-repro1: counted holds, plus one invalid picture from the sink's
+        # truncated last packet. All-or-nothing: refused, and the row names the frame.
+        ids = list(range(100, 200)) + list(range(203, 300)) + [None]
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids, invalid=1), ids, [self.switch(190, 250, 0, 3)])
+        self.assertEqual(verdict['missing'], 3)
+        self.assertEqual(verdict['holdExcuseRefused']['frame'], len(ids) - 1)
+        row = judge.recording_row('Stream', 'stream', verdict, 'stream.json', True)
+        self.assertEqual(row['status'], 'FAIL')
+        self.assertIn(f'hold excuse refused: invalid=1: only counted repeats and misses are excused (frame={len(ids) - 1})',
+                      row['reason'])
+        # A miss outside the window: refused with the frame, identity and the one before it.
+        ids = list(range(100, 200)) + list(range(203, 300))
+        verdict = judge.apply_counted_switch_holds(self.verdict(ids), ids, [self.switch(250, 290, 0, 3)])
+        self.assertEqual({k: verdict['holdExcuseRefused'][k] for k in ('frame', 'identity', 'after')},
+                         {'frame': 100, 'identity': 203, 'after': 199})
 
     def test_a_counted_hold_inside_the_switch_window_passes(self):
         ids = list(range(100, 200)) + list(range(203, 300))  # 3 missing: 200, 201, 202

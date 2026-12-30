@@ -536,6 +536,31 @@ function Test-DrillRemoteLive1080 {
     $null -ne $src[0].lastCoreFrameAgeMs -and $src[0].lastCoreFrameAgeMs -lt 1000)
 }
 
+# The stream's stop, the operator's way (#1707): after transport.stream.set false (the
+# Stream button's path, TransportCoordinator.SetStreamingAsync), each stream sender
+# (rtmp / srt / hls) that has published its stop record (lastStop: units written, drain,
+# SRT hold, FFmpeg flush). Returns @() while none has stopped yet. Pure.
+function Get-DrillStreamStopRecords {
+  param($Snapshot)
+  $records = @()
+  foreach ($sender in @($Snapshot.outputSenderSession.senders)) {
+    if ($null -eq $sender -or "$($sender.destination)" -notin @('rtmp', 'srt', 'hls')) { continue }
+    if ($sender.status -in @('live', 'starting', 'warning') -or $null -eq $sender.lastStop) { continue }
+    $records += [ordered]@{ destination = [string]$sender.destination; status = [string]$sender.status; lastStop = $sender.lastStop }
+  }
+  return $records
+}
+
+# What the drill keeps after the stream stop (stream-stop.json), and the warning it logs when
+# no stop record arrived. Never a stop problem: a missing record must not turn a measured run
+# into collection-failure.json (every row NOT JUDGED); the judge's note is its only effect.
+function New-DrillStreamStopEvidence {
+  param([object[]]$Records = @(), [bool]$Stopped, [long]$WaitedMs, [int]$WaitSeconds = 15)
+  $warning = if ($Stopped) { $null } else { "WARNING: the stream sender published no stop record within $WaitSeconds s (stream-stop.json stopped=false; the judge notes it)" }
+  return [ordered]@{ record = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); waitedMs = $WaitedMs; stopped = $Stopped
+      senders = @($Records) }; warning = $warning }
+}
+
 function Get-DrillStreamProblems {
   # Run-PictureDiagnostic.ps1: one sender, delivering, fps >= 55 when reported,
   # no retries, no warnings; plus: never an RTMP destination.
