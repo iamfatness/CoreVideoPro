@@ -8,6 +8,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Security
 
+- **Browser sources now run Chromium 158.0.8127.108** (CEF 158.0.7; was 150.0.7871.323).
+  Browser sources load the URLs operators give them, so they get the newer Chromium's security
+  fixes.
 - **`ws` 8.23.4** (GHSA-25qv-j4h4-x525, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w,
   GHSA-rx28-c24h-x234). The Companion module uses `ws` at runtime and now requires 8.23.4.
   The Remote gateway and platform services use it only through their dev tooling (wrangler);

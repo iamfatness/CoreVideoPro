@@ -23,9 +23,9 @@ stable update.
 
 | | |
 |---|---|
-| Version | `150.0.26+g3457369+chromium-150.0.7871.323` (stable, 2026-12-22) |
-| Archive | `cef_binary_<version>_windows64.tar.xz`, SHA-256 `2778948062a3f5246688d508355c5405d2078cd86fed268ab376cc0ab859bd12` |
-| Measured by | `docs/qa/2026-12-cef-osr-spike.md` (Program-clock gate passed, owner 2026-12-25) |
+| Version | `158.0.7+g8900448+chromium-158.0.8127.108` (stable, 2026-12-03; newest stable branch on 2026-12-30, 160 was beta) |
+| Archive | `cef_binary_<version>_windows64.tar.bz2` (from 158 the Standard Distribution is `.tar.bz2`), SHA-256 `8053a019ecee15f7c0bb45bdd5d9a9b2176409fec18b47ce5679181f0ef92e53`, SHA-1 `b6d85537648a55226a158301d9f9668d3fd027fc` |
+| Was | `150.0.26+g3457369+chromium-150.0.7871.323`, measured by `docs/qa/2026-12-cef-osr-spike.md` (Program-clock gate passed, owner 2026-12-25); moved to 158 for v1.6.1 (owner ruling 2026-12-30) |
 
 ## Bumping the pin
 
@@ -33,8 +33,9 @@ stable update.
    (the CDN's `.sha256` beside the archive; check it against the archive you downloaded) and
    `COREVIDEO_CEF_URL` (`+` is `%2B` in the URL). CMake refuses an archive whose `cef_version.h` is not
    the pinned version.
-2. **CI cache.** Nothing to edit: `.github/workflows/ci.yml` reads the three values from that file and keys
-   the archive cache on `cef-windows64-<version>-<sha256>`. A new pin downloads once, then hits the cache.
+2. **CI cache.** Nothing to edit: `.github/workflows/ci.yml` reads the three values from that file, names
+   the cached archive by the URL's extension (`.tar.xz` or `.tar.bz2`) and keys the cache on
+   `cef-windows64-<version>-<sha256>`. A new pin downloads once, then hits the cache.
 3. **Notices.** From the new archive, copy `LICENSE.txt` to `docs/alpha-third-party-inputs/cef-LICENSE.txt`
    and `CREDITS.html` to `docs/alpha-third-party-inputs/chromium-credits.html`, verbatim. Update the
    version and SHA-256 in the CEF row of `docs/alpha-third-party-inventory.md` and the table above.
@@ -74,7 +75,8 @@ stable update.
   `corevideo-cef-runtime.json` (version, archive SHA-256, file list).
 - `scripts/alpha/Test-AlphaPackage.ps1` checks that file against the pin, checks every listed file is in
   the archive, requires CEF's core files (`libcef.dll`, `chrome_elf.dll`, `icudtl.dat`,
-  `v8_context_snapshot.bin`, the `.pak` files, ANGLE, `d3dcompiler_47.dll`) and the CEF and Chromium
+  `v8_context_snapshot.bin`, the `.pak` files, `d3dcompiler_47.dll`; from 158 ANGLE is inside `libcef.dll`,
+  so `libEGL.dll` and `libGLESv2.dll` are gone) and the CEF and Chromium
   notices, and refuses any locale but en-US.
 - The installer installs and uninstalls whatever the archive holds (`install-files.nsh` /
   `uninstall-files.nsh` are generated from it), then grants the sandbox folder permission (step 7 above).

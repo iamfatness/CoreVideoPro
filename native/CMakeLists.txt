@@ -646,7 +646,7 @@ if(COREVIDEO_WITH_BROWSER_HOST AND NOT APPLE)
   if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "COREVIDEO_WITH_BROWSER_HOST requires an x64 build (the pinned CEF distribution is windows64).")
   endif()
-  # The Chromium sandbox is on (spec §8.1). CEF 150 sandboxes Windows apps only
+  # The Chromium sandbox is on (spec §8.1). CEF sandboxes Windows apps only
   # through its bootstrap layout: corevideo-browser-host.exe is CEF's console
   # bootstrap (bootstrapc.exe, renamed; console so stdin/stderr stay the
   # control pipe and the log) and our code is corevideo-browser-host.dll, which

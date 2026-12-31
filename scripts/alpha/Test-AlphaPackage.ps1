@@ -70,7 +70,7 @@ try {
     if ($cef.cefVersion -ne $cefVersion) { throw "Packaged CEF $($cef.cefVersion) is not the pinned $cefVersion." }
     $cefFiles = @($cef.files)
     foreach ($required in @('libcef.dll','chrome_elf.dll','icudtl.dat','v8_context_snapshot.bin','resources.pak','chrome_100_percent.pak','chrome_200_percent.pak',
-        'd3dcompiler_47.dll','libEGL.dll','libGLESv2.dll','locales/en-US.pak')) {
+        'd3dcompiler_47.dll','locales/en-US.pak')) {
         if ($required -notin $cefFiles) { throw "CEF runtime list lacks a required file: $required" }
     }
     foreach ($file in $cefFiles) {

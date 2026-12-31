@@ -33,7 +33,7 @@ public sealed class BrowserSourceHealthTrackerTests
         IsoError = isoError,
         GaveUp = gaveUp,
         Generation = generation ?? (ulong)(restarts + 1),
-        Engine = "cef 150.0.26"
+        Engine = "cef 158.0.7"
     };
 
     [Fact]
