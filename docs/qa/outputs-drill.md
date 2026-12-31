@@ -607,18 +607,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
   - `a repeat outside every live canvas switch window (frame=101, identity=200)`.
   - `window repeats 2 vs counted held deliveries 1 (window=190..250)`.
   - `excused 9 repeated / 9 missing, the output has 9 / 11`: two holes no counted hold replaced.
-- **Format change (owner ruling 2026-12-29 23:05: "We can accept loss while we change formats that would be
-  normal.")** After the counted-hold excuses, loss inside a live canvas-change window is accepted. The window runs from
-  the change request to the snapshot after Program reached the new size (`canvas-switches.json` before/after Program
-  frame, about 3 s). The row does not fail, and reads `format change: N lost (accepted)` (`, M held` when there were
-  repeats).
-  - The judge records `formatChangeLost` / `formatChangeRepeats` / `formatChangeWindows`. A refused hold excuse is kept
-    as `formatChangeExcuseRefused`.
-  - It applies to the Program recording, the stream and NDI Program.
-  - Only loss is accepted: repeats and missing identities, every one inside a window. A black (invalid) frame, a
-    reorder, a range violation, a layout flip, a decoder error, or any repeat or miss outside every window still fails.
-  - It exists because a render hold past the 3-frame catch-up at a change skips Program slots
-    ([#1729](https://github.com/iamfatness/CoreVideoPro/issues/1729), v1.6.1).
 
   **NDI duplicate deliveries, at connect only.** The NDI receiver can be handed the frame it connected on a second
   time (`20261229-170033-1718-repro1`, capture rows 0 and 1). Only in that connect window, the rows right after row 0
