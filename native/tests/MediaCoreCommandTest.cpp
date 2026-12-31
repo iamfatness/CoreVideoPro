@@ -38,7 +38,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <optional>
 #include <memory>
 #include <chrono>
 #include <set>
@@ -13508,6 +13510,113 @@ TEST(MediaCoreCommand, ARiderCuedFromAnOnAirRowIsDrawnOnEveryFrameOfASmartMove) 
                                             smartScene("set-preview-scene", "intro")});
   ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
   expectLogoDrawnThroughTheMove(rig);
+}
+
+// #1719: on the production D3D11 path (source budget) Program composes each plan one tick after it is
+// built. A Show of a prepared, unbound graphic must be first drawn on the first frame rendered after it
+// is applied, exactly like a Hide's exit, never after a composition-eligible round trip (3 ticks).
+namespace {
+class DeferredProgramCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "deferred-program-test"; }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = plan.width; frame.height = plan.height;
+    if (pending_) {
+      // Composes the plan built on the previous tick, as D3D11CompositorAdapter::render does.
+      const auto& composed = *pending_;
+      frame.frameNumber = ++sequence_; frame.renderPlanId = composed.renderPlanId;
+      for (const auto& layer : composed.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      for (const auto& layer : composed.layers) {
+        if (layer.graphicsInstanceId.empty()) continue;
+        // An entrance waiting for composition is reported eligible and not drawn (drawOverlayLayer).
+        if (layer.graphicsAwaitingEntrance) {
+          frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "composition-eligible", ""});
+          continue;
+        }
+        corevideo::modules::GraphicsFrameFact drawn{layer.graphicsInstanceId, layer.graphicsRevision, "draw-submitted", ""};
+        drawn.exiting = layer.graphicsExiting;
+        frame.graphicsFacts.push_back(std::move(drawn));
+      }
+    }
+    pending_ = plan;
+    return frame;
+  }
+  int64_t sequence() const { return sequence_; }
+
+ private:
+  std::optional<corevideo::modules::CompositorRenderPlan> pending_;
+  int64_t sequence_ = 0;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, AShowIsFirstDrawnOnTheNextRenderedFrameLikeAHide) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<DeferredProgramCompositor>();
+  auto* program = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, Json::Object body) {
+    body["instanceId"] = "lt"; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "show-latency-test"; body["requestId"] = "show-latency-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  const auto row = [&] {
+    for (const auto& instance : core.sessionState().get("graphics")->get("instances")->asArray())
+      if (instance.getString("instanceId") == "lt") return instance;
+    return Json{};
+  };
+  const auto fade = Json::Object{{"type", "fade"}, {"easing", "linear"}, {"durationMs", 60}};
+  const auto created = send("graphics-instance-create", {{"scope", "global"}, {"slot", "lower-third"},
+      {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Ada"}}},
+      {"animations", Json::Object{{"in", fade}, {"out", fade}}}});
+  const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+  ASSERT_GT(revision, 0.0);
+  const auto trigger = [&](const char* action) {
+    const auto reply = send("graphics-instance-trigger", {{"action", action}, {"expectedRevision", revision}});
+    return reply.get("graphics")->get("lastResult")->get("accepted")->asBool();
+  };
+  const auto ticksUntil = [&](const std::function<bool()>& reached) {
+    for (int tick = 1; tick <= 20; ++tick) {
+      core.renderDisplayTick();
+      if (reached()) return tick;
+    }
+    return -1;
+  };
+  // The first Show prepares the draft; play it in and out so the next Show finds it prepared.
+  ASSERT_TRUE(trigger("show"));
+  ASSERT_GT(ticksUntil([&] { return row().getNumber("firstDrawSubmittedFrame") > 0; }), 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  core.renderDisplayTick();
+  ASSERT_EQ("on-air", row().getString("visibility")) << row().stringify();
+  ASSERT_TRUE(trigger("hide"));
+  const auto hideTicks = ticksUntil([&] { return row().getNumber("programExitStartFrame") > 0; });
+  // The plan built on the first tick after the Hide is composed (drawn exiting) on the second.
+  EXPECT_EQ(2, hideTicks) << "a Hide's exit is drawn from the first plan built after it";
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  core.renderDisplayTick();
+  core.renderDisplayTick();
+  ASSERT_EQ("hidden", row().getString("visibility")) << row().stringify();
+  ASSERT_EQ("ready", row().getString("preparation")) << row().stringify();
+
+  ASSERT_TRUE(trigger("show"));
+  const auto showTicks = ticksUntil([&] { return row().getNumber("firstDrawSubmittedFrame") > 0; });
+  // Was 4: the first plan only reported composition-eligible, and the entrance it started reached
+  // the plan after the one already built (the drill's 55-66 ms from apply to the first drawn tick).
+  EXPECT_EQ(hideTicks, showTicks) << "the Show was first drawn " << showTicks << " ticks after it was applied";
+  EXPECT_EQ(program->sequence(), int64_t(row().getNumber("firstDrawSubmittedFrame")));
+  EXPECT_EQ(2, row().getNumber("entrances")) << "each Show played one entrance";
 }
 
 // ---------------------------------------------------------------------------

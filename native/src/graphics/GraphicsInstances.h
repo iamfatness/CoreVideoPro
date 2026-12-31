@@ -485,6 +485,11 @@ class GraphicsInstances {
   void restore(Instance&);
   static std::string motionPhase(const Instance&, double now);
   static double entranceDurationMs(const Revision&);
+  // #1719: an entrance waits for the compositor's composition-eligible fact only when the core cannot
+  // vouch that the next composition draws it: a bound subject (drawn only after its picture), a tile
+  // plate, or a Program revision without its complete prepared raster. Otherwise it starts at once,
+  // like a Hide's exit, and is first drawn on the next render tick.
+  static bool entranceAwaitsComposition(const Instance&);
   // The exit the revision plays, wall-clock ms at its speed (layered motion: the end
   // of its staggered layer exits; otherwise the exit transition; 0 for none).
   static double exitDurationMs(const Revision&);

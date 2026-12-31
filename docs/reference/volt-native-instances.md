@@ -415,8 +415,12 @@ All graphics compose downstream with their own exit and entrance (P3): every
 instance, scene-scoped or global, is composed once downstream of the scene
 transition (the Global pass), with captions last, instead of riding the scene's fade (ruling 7). Program presence of
 scene-tied rows changes only on a cut (`GraphicsInstances::observeProgramScene`,
-`sceneTies.lastCut` in the graphics snapshot), never from the render plan's scene id. Animated entrances wait for a native
-`composition-eligible` observation. `currentlyComposed` means a draw was submitted
+`sceneTies.lastCut` in the graphics snapshot), never from the render plan's scene id. An animated entrance starts at
+once when its Program revision's complete raster is prepared and nothing else gates the draw (an unbound
+graphic, not a tile plate), like a Hide's exit, so its first frame is drawn from the next plan (#1719);
+a bound subject's entrance (drawn only after its picture), a tile plate's, and a revision without its
+prepared raster wait for a native `composition-eligible` observation
+(`GraphicsInstances::entranceAwaitsComposition`). `currentlyComposed` means a draw was submitted
 for that revision on the latest observed Program frame, not receiver delivery.
 `programExitMs` is the exit the Program revision plays, in wall-clock ms at its speed
 (`GraphicsInstances::exitDurationMs`): for layered motion the end of its staggered layer

@@ -735,7 +735,8 @@ TEST(GraphicsSlots, LayoutTakePlayingOutAFullScreenDoesNotFlashTheSuspended) {
   EXPECT_EQ(Ids{}, suspendedBy(state, "lt"));
 }
 
-TEST(GraphicsSlots, ANeverDrawnSuspendedGraphicWaitsForCompositionWhenRestored) {
+// #1719: its raster is prepared and nothing gates the draw, so it enters at once like any prepared Show.
+TEST(GraphicsSlots, ANeverDrawnSuspendedGraphicEntersAtOnceWhenRestored) {
   double now = 0;
   GraphicsInstances state{"test-core", [&] { return now; }};
   ASSERT_TRUE(createSlotted(state, "fs", "full-screen"));
@@ -751,11 +752,12 @@ TEST(GraphicsSlots, ANeverDrawnSuspendedGraphicWaitsForCompositionWhenRestored) 
   EXPECT_EQ("suspended", visibility(state, "lt"));
   now = 1000;
   ASSERT_TRUE(hideFor(state, "fs"));
-  EXPECT_EQ("awaiting-composition", visibility(state, "lt"));
-  ProgramFrame eligible;
-  eligible.graphicsFacts.push_back({"lt", uint64_t(rev(state, "lt")), "composition-eligible", ""});
-  state.observe(eligible);
   EXPECT_EQ("entering", visibility(state, "lt"));
+  corevideo::modules::CompositorRenderPlan plan;
+  state.append(plan, false);
+  const auto drawn = std::find_if(plan.layers.begin(), plan.layers.end(), [](const auto& layer) { return layer.graphicsInstanceId == "lt"; });
+  ASSERT_NE(plan.layers.end(), drawn);
+  EXPECT_FALSE(drawn->graphicsAwaitingEntrance);
 }
 
 // ---- Per-show slot settings and wait timing (P2 Task 3) ----
