@@ -6,6 +6,13 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **`ws` 8.23.4** (GHSA-25qv-j4h4-x525, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w,
+  GHSA-rx28-c24h-x234). The Companion module uses `ws` at runtime and now requires 8.23.4.
+  The Remote gateway and platform services use it only through their dev tooling (wrangler);
+  an npm override pins it there too. The Windows app does not ship `ws`.
+
 ## [1.6.0] - 2026-12-30
 
 ### Zoom
