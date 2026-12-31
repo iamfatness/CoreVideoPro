@@ -360,7 +360,7 @@ TEST(BrowserSourceState, SerializesEveryHealthValue) {
   item.isoReady = false;
   item.isoError = "ISO conversion failed";
   item.adapterLuid = "0:78530";
-  item.engine = "cef 150.0.26";
+  item.engine = "cef 158.0.7";
   const Json json = corevideo::core::browserSourcesJson({item});
   ASSERT_TRUE(json.isArray());
   ASSERT_EQ(json.asArray().size(), 1u);
@@ -378,7 +378,7 @@ TEST(BrowserSourceState, SerializesEveryHealthValue) {
   EXPECT_TRUE(source.get("isoReady") != nullptr && !source.get("isoReady")->asBool(true));
   EXPECT_EQ(source.getString("isoError"), "ISO conversion failed");
   EXPECT_EQ(source.getString("adapterLuid"), "0:78530");
-  EXPECT_EQ(source.getString("engine"), "cef 150.0.26");
+  EXPECT_EQ(source.getString("engine"), "cef 158.0.7");
 }
 
 TEST(BrowserSourceState, EngineNamesTheBrowserThisBuildRuns) {

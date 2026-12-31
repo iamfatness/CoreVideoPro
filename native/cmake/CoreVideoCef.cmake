@@ -2,11 +2,13 @@
 # (docs/superpowers/specs/2026-12-24-ograf-cef-design.md §8.1, §8.8;
 # docs/superpowers/plans/2026-12-24-cef-browser-host-lane1.md Task 1).
 #
-# Pinned BINARY dependency: the CEF Standard Distribution for Windows x64, the
-# exact build the off-screen spike measured (docs/qa/2026-12-cef-osr-spike.md,
-# gate passed by owner ruling 2026-12-25). Fetched by exact URL and verified by
-# SHA-256 (the CDN's .sha256 beside the archive; index.json publishes only
-# SHA-1 2022a148f3405236e78ce3e806fe9119adb0c640, which matches too). Nothing in
+# Pinned BINARY dependency: the CEF Standard Distribution for Windows x64.
+# 158 replaced the 150 build the off-screen spike measured
+# (docs/qa/2026-12-cef-osr-spike.md) for the v1.6.1 security release (owner
+# ruling 2026-12-30; docs/reference/cef-updates.md). Fetched by exact URL and
+# verified by SHA-256 (the CDN's .sha256 beside the archive; index.json
+# publishes only SHA-1 b6d85537648a55226a158301d9f9668d3fd027fc, which matches
+# too). From 158 the Standard Distribution is .tar.bz2, not .tar.xz. Nothing in
 # the distribution is modified. Bump the version only on purpose: Chromium
 # security fixes ship within 14 days (spec §8.8), and a bump changes both lines
 # below and the CI cache key (.github/workflows/ci.yml reads them from here).
@@ -38,9 +40,9 @@
 
 include(FetchContent)
 
-set(COREVIDEO_CEF_VERSION "150.0.26+g3457369+chromium-150.0.7871.323")
-set(COREVIDEO_CEF_SHA256 "2778948062a3f5246688d508355c5405d2078cd86fed268ab376cc0ab859bd12")
-set(COREVIDEO_CEF_URL "https://cef-builds.spotifycdn.com/cef_binary_150.0.26%2Bg3457369%2Bchromium-150.0.7871.323_windows64.tar.xz")
+set(COREVIDEO_CEF_VERSION "158.0.7+g8900448+chromium-158.0.8127.108")
+set(COREVIDEO_CEF_SHA256 "8053a019ecee15f7c0bb45bdd5d9a9b2176409fec18b47ce5679181f0ef92e53")
+set(COREVIDEO_CEF_URL "https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_windows64.tar.bz2")
 set(COREVIDEO_CEF_ARCHIVE "" CACHE FILEPATH
   "Local copy of the pinned CEF Standard Distribution archive (verified against the pinned SHA-256). Empty downloads it.")
 
@@ -87,6 +89,12 @@ function(_cvp_cef_add_wrapper cef_root)
     set(runtime "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
   endif()
   set_target_properties(libcef_dll_wrapper PROPERTIES MSVC_RUNTIME_LIBRARY "${runtime}")
+  # CEF builds its wrapper against a pinned API version when the sandbox is on
+  # (CEF_API_VERSION=CEF_API_VERSION_LAST from 158). The host must compile the
+  # CEF headers with the same value, or wrapper and host see different classes.
+  set(api_defines ${CEF_COMPILER_DEFINES})
+  list(FILTER api_defines INCLUDE REGEX "^CEF_API_VERSION=")
+  set(_cvp_cef_api_defines ${api_defines} PARENT_SCOPE)
   set(_cvp_cef_binary_files ${CEF_BINARY_FILES} PARENT_SCOPE)
   set(_cvp_cef_resource_files ${CEF_RESOURCE_FILES} PARENT_SCOPE)
 endfunction()
@@ -99,6 +107,8 @@ target_link_libraries(cvp_cef INTERFACE
   libcef_dll_wrapper
   "${_cvp_cef_root}/Release/libcef.lib"
   delayimp)
+target_compile_definitions(cvp_cef INTERFACE ${_cvp_cef_api_defines})
+unset(_cvp_cef_api_defines)
 target_link_options(cvp_cef INTERFACE /DELAYLOAD:libcef.dll)
 target_sources(cvp_cef INTERFACE "${_cvp_cef_root}/tests/cefsimple/win/compatibility.manifest")
 

@@ -56,7 +56,7 @@ public sealed class NativeMediaCoreStateMapperTests
               "browserSources": [{ "id": "browser:1", "url": "https://x.example", "health": "live", "running": true,
                 "restartCount": 2, "lastError": "", "framesPainted": 599, "framesHeld": 1, "framesLate": 4,
                 "framesDropped": 3, "framesMissed": 2, "steady": true, "generation": 3, "adapterLuid": "0:78530",
-                "isoReady": false, "isoError": "", "engine": "cef 150.0.26" }] }
+                "isoReady": false, "isoError": "", "engine": "cef 158.0.7" }] }
             """);
         var source = Assert.Single(snapshot.BrowserSources);
         Assert.Equal("browser:1", source.Id);
@@ -67,7 +67,7 @@ public sealed class NativeMediaCoreStateMapperTests
         Assert.Equal(3UL, source.Generation);
         Assert.Equal(2, source.RestartCount);
         Assert.True(source.Steady);
-        Assert.Equal("cef 150.0.26", source.Engine);
+        Assert.Equal("cef 158.0.7", source.Engine);
 
         Assert.Empty(MapJson("""{ "health": {}, "profile": null }""").BrowserSources);
     }

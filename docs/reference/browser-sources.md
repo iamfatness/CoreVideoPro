@@ -17,7 +17,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   settings), `OsrClient` (the windowless browser and its hardening), `FrameRingWriter` (device, ring,
   control block, doorbell, clock), `ControlPipe` (stdin). The WebView2 code and its vendored
   SDK are gone (Task 7); the CEF update policy and the packaged runtime are in `cef-updates.md`.
-  - **Layout and sandbox:** the Chromium sandbox is on. CEF 150 sandboxes Windows apps only through
+  - **Layout and sandbox:** the Chromium sandbox is on. CEF sandboxes Windows apps only through
     its bootstrap: `corevideo-browser-host.exe` is CEF's console bootstrap (`Release/bootstrapc.exe`,
     renamed by the build) and the host code is `corevideo-browser-host.dll`, entered through
     `RunConsoleMain`. Ship and stage BOTH files (`scripts/build-native-dev.ps1`,
@@ -357,7 +357,7 @@ _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
   picks an offered size and refuses a listed size above the tier; any other size falls back to 1920x1080.
   Tests: `GpuTierPolicyTests.BrowserSourceSizes_FollowTheCanvasCeiling`.
 - **CEF is pinned (OGraf lane 1, #1571).**
-  `native/cmake/CoreVideoCef.cmake` fetches the CEF 150 Standard Distribution by URL + SHA-256
+  `native/cmake/CoreVideoCef.cmake` fetches the CEF 158 Standard Distribution by URL + SHA-256
   (`COREVIDEO_CEF_ARCHIVE` / `FETCHCONTENT_SOURCE_DIR_CVP_CEF` for offline builds; a version check
   guards the override), builds `libcef_dll_wrapper` with the project runtime (`/MD`), delay-loads
   `libcef.dll`, and stages the runtime (en-US locale only) and the bootstrap beside the host DLL and in

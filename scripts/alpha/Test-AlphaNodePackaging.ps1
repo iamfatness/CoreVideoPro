@@ -24,7 +24,7 @@ $required = @('CoreVideoPro.WinUI.exe','coreclr.dll','hostfxr.dll','Microsoft.UI
 # The browser host's CEF runtime (docs/reference/cef-updates.md): inert files plus the packager's manifest.
 $cefPin = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../native/cmake/CoreVideoCef.cmake') -Raw
 $cefVersion = [regex]::Match($cefPin, 'set\(COREVIDEO_CEF_VERSION "([^"]+)"\)').Groups[1].Value
-$cefFiles = @('chrome_100_percent.pak','chrome_200_percent.pak','chrome_elf.dll','d3dcompiler_47.dll','icudtl.dat','libEGL.dll','libGLESv2.dll',
+$cefFiles = @('chrome_100_percent.pak','chrome_200_percent.pak','chrome_elf.dll','d3dcompiler_47.dll','icudtl.dat','dxcompiler.dll',
     'libcef.dll','locales/en-US.pak','resources.pak','v8_context_snapshot.bin','vk_swiftshader.dll','vk_swiftshader_icd.json','vulkan-1.dll')
 $required += $cefFiles
 $cases = @(

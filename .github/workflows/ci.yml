@@ -601,7 +601,7 @@ jobs:
           }
           Add-Content $env:GITHUB_ENV "ZOOM_SDK_DIR=$sdkRoot"
           Add-Content $env:GITHUB_STEP_SUMMARY 'Private Zoom SDK staged; real adapter and engine compile in this run.'
-      # The browser host builds against the pinned CEF (native/cmake/CoreVideoCef.cmake, ~270 MB archive).
+      # The browser host builds against the pinned CEF (native/cmake/CoreVideoCef.cmake, ~370 MB archive).
       # Cache the archive under its version + SHA-256 so a run downloads it only when the pin changes; CMake
       # still checks the hash when it unpacks the cached copy.
       - name: Read the pinned CEF archive
@@ -616,7 +616,11 @@ jobs:
           Add-Content $env:GITHUB_OUTPUT "version=$version"
           Add-Content $env:GITHUB_OUTPUT "sha256=$sha"
           Add-Content $env:GITHUB_OUTPUT "url=$url"
-          Add-Content $env:GITHUB_OUTPUT "dir=$(Join-Path $env:RUNNER_TEMP 'cef-archive')"
+          $ext = [regex]::Match($url, '\.tar\.(xz|bz2)$').Value
+          if (-not $ext) { throw "CEF URL has no .tar.xz or .tar.bz2 extension: $url" }
+          $dir = Join-Path $env:RUNNER_TEMP 'cef-archive'
+          Add-Content $env:GITHUB_OUTPUT "dir=$dir"
+          Add-Content $env:GITHUB_OUTPUT "archive=$(Join-Path $dir "cef$ext")"
       - name: Restore the CEF archive cache
         id: cef-cache
         uses: actions/cache@v4
@@ -629,7 +633,7 @@ jobs:
         run: |
           $dir = '${{ steps.cef-pin.outputs.dir }}'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          $archive = Join-Path $dir 'cef.tar.xz'
+          $archive = '${{ steps.cef-pin.outputs.archive }}'
           $ProgressPreference = 'SilentlyContinue'
           Invoke-WebRequest -Uri '${{ steps.cef-pin.outputs.url }}' -OutFile $archive
           $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
@@ -660,7 +664,7 @@ jobs:
             '-DCOREVIDEO_WITH_UVC=ON', '-DCOREVIDEO_WITH_WGC=ON',
             '-DCOREVIDEO_WITH_VIRTUALCAM=ON', '-DCOREVIDEO_WITH_BROWSER_HOST=ON',
             # The browser host's pinned CEF, from the cached archive (hash checked again by CMake).
-            "-DCOREVIDEO_CEF_ARCHIVE=$(Join-Path '${{ steps.cef-pin.outputs.dir }}' 'cef.tar.xz')",
+            "-DCOREVIDEO_CEF_ARCHIVE=${{ steps.cef-pin.outputs.archive }}",
             # CVP Remote video (WHIP): pinned Mbed TLS, libdatachannel and libopus sources,
             # fetched at configure time and verified by SHA-256 (native/cmake/CoreVideoWebRtc.cmake).
             '-DCOREVIDEO_WITH_WEBRTC=ON',
