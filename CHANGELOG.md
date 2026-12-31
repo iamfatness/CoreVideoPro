@@ -6,6 +6,8 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-31
+
 ### Security
 
 - **Browser sources now run Chromium 158.0.8127.108** (CEF 158.0.7; was 150.0.7871.323).
