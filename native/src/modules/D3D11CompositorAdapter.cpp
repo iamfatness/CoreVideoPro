@@ -296,6 +296,7 @@ class D3D11Compositor final : public ICompositor {
     { std::lock_guard<std::mutex> lock(programBufferMutex_); programBuffer_.reset(); retiringProgramBuffers_.clear(); }
     servingProgramFrames_.store(0, std::memory_order_relaxed);
     waitForResizeWorkers();
+    reapProgramBufferRetirements(true);  // #1729: a replaced Program buffer released off the render thread
     releaseGraphicsKey();
     reapGraphicsKeyRetirements(true);  // #1720: a tap retired mid-build finishes before the device goes
     stopVcamTap();
@@ -533,7 +534,9 @@ class D3D11Compositor final : public ICompositor {
     const bool pendingOnRetiring = pendingComposition_ && isRetiring(pendingComposition_->buffer);
     if (pendingComposition_ && pendingComposition_->buffer != buffer && !pendingOnRetiring) {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
+      auto replaced = std::move(pendingComposition_->buffer);
       pendingComposition_.reset();
+      releaseReplacedProgramBuffer(std::move(replaced));
     }
     if (!buffer) return produced;
     // Finish the previous choice before advancing demand to a newer CPU token.
@@ -582,6 +585,7 @@ class D3D11Compositor final : public ICompositor {
         job.buffer->cancelComposition(job.reservation); // no-op after actual GPU submission
         activeComposition_.reset(); programProductionSlot_ = slot; programProductionAnchorNs_ = anchor;
       } else job.buffer->cancelComposition(job.reservation);
+      if (job.buffer != buffer) releaseReplacedProgramBuffer(std::move(job.buffer));
     }
     // Freeze the actual resolved sources, including legacy positional layers.
     // Only source descriptors and existing GPU leases survive; no CPU pixels or
@@ -4776,6 +4780,38 @@ class D3D11Compositor final : public ICompositor {
       if (all || it->done->load(std::memory_order_acquire)) { it->thread.join(); it = graphicsKeyRetirements_.erase(it); }
       else ++it;
     }
+  }
+  // #1729: a live canvas change replaces the Program buffer. The replaced one is
+  // freed when its last owner lets go, and freeing it stops and joins its four
+  // workers and releases its textures: 21-31 ms measured. The outputs normally
+  // let go last, on their delivery thread. When the render thread is late at the
+  // adoption (a held tick), the outputs drain the replaced buffer first and the
+  // render thread's cancelled composition held the last reference, so the free
+  // ran under the render hold: 50 ms forced stall + 31 ms = 81 ms, near the
+  // 3-frame catch-up bound (83 ms) that skips Program slots past it. A replaced
+  // buffer the render thread would free is freed on a worker instead; the
+  // compositor's teardown joins those workers.
+  struct ProgramBufferRetirement {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
+  std::vector<ProgramBufferRetirement> programBufferRetirements_;  // render thread and teardown only
+  void reapProgramBufferRetirements(bool all) {
+    for (auto it = programBufferRetirements_.begin(); it != programBufferRetirements_.end();) {
+      if (all || it->done->load(std::memory_order_acquire)) { it->thread.join(); it = programBufferRetirements_.erase(it); }
+      else ++it;
+    }
+  }
+  void releaseReplacedProgramBuffer(std::shared_ptr<D3DProgramBuffer> replaced) {
+    reapProgramBufferRetirements(false);
+    if (!replaced) return;
+    // Always on a worker: another owner (an output still draining it) may let go
+    // first, and then the worker's release is the last one.
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    programBufferRetirements_.push_back({std::thread([retired = std::move(replaced), done]() mutable {
+      retired.reset();
+      done->store(true, std::memory_order_release);
+    }), done});
   }
   void retireGraphicsKeyTap(std::shared_ptr<D3DGraphicsKeyTap> tap) {
     if (!tap) return;

@@ -268,86 +268,6 @@ def apply_counted_switch_holds(verdict, identities, switches):
         rangeComplete and verdict.get('decoderComplete') is not False and (verdict.get('samples') or 0) >= minimum)
     return excusedVerdict
 
-def accept_format_change_loss(verdict, identities, switches):
-    """Owner ruling 2026-12-29 23:05: "We can accept loss while we change formats that would
-    be normal." Frame loss inside a live canvas-change window (Program frame numbers from the
-    change request to the snapshot after Program reached the new size, about 3 s later:
-    canvas-switches.json before/after) is reported as "format change: N lost (accepted)" and
-    does not fail the row. Applied after the counted-hold excuses: it accepts what they
-    refused or left, but only LOSS (repeats and missing identities), and only when every one
-    of them lies inside a window. An invalid (black) frame, a reorder, a range violation, a
-    layout flip or a decoder error is never loss and still fails, as does any repeat or miss
-    outside every window. Returns the verdict unchanged, or a copy with missing and repeated
-    reduced to 0 and formatChangeLost / formatChangeRepeats / formatChangeWindows recorded
-    (holdExcuseRefused, if any, moves to formatChangeExcuseRefused). Pure."""
-    if not isinstance(verdict, dict) or _judge_error(verdict) or not switches:
-        return verdict
-    if not verdict.get('missing') and not verdict.get('repeated'):
-        return verdict
-    for key in ('invalid', 'reordered', 'rangeViolations', 'layoutFlips'):
-        if verdict.get(key):
-            return verdict
-    if verdict.get('decoderComplete') is False or verdict.get('decoderErrors'):
-        return verdict
-    windows = []
-    for switch in switches:
-        lo = ((switch.get('before') or {}).get('programFrame') or {}).get('number')
-        hi = ((switch.get('after') or {}).get('programFrame') or {}).get('number')
-        if not isinstance(lo, int) or not isinstance(hi, int) or hi < lo:
-            return verdict
-        windows.append({'from': lo, 'to': hi, 'lost': 0, 'repeats': 0})
-
-    def window_of(first, last):
-        return next((w for w in windows if w['from'] <= first and last <= w['to']), None)
-
-    previous = None
-    for identity in identities:
-        if identity is None:
-            continue
-        if previous is not None:
-            if identity == previous:
-                home = window_of(identity, identity)
-                if home is None:
-                    return verdict
-                home['repeats'] += 1
-            elif identity > previous + 1:
-                home = window_of(previous, identity)
-                if home is None:
-                    return verdict
-                home['lost'] += identity - previous - 1
-            elif identity < previous:
-                return verdict
-        previous = identity
-    lost = sum(w['lost'] for w in windows)
-    repeats = sum(w['repeats'] for w in windows)
-    if lost != (verdict.get('missing') or 0) or repeats != (verdict.get('repeated') or 0):
-        return verdict  # something the identity walk did not see: never accepted blind
-    accepted = dict(verdict)
-    if 'holdExcuseRefused' in accepted:
-        accepted['formatChangeExcuseRefused'] = accepted.pop('holdExcuseRefused')
-    accepted['missing'] = 0
-    accepted['repeated'] = 0
-    accepted['formatChangeLost'] = lost
-    accepted['formatChangeRepeats'] = repeats
-    accepted['formatChangeWindows'] = [w for w in windows if w['lost'] or w['repeats']]
-    first, last = verdict.get('requestedFirstIdentity'), verdict.get('requestedLastIdentity')
-    rangeComplete = verdict.get('identityRangeComplete') is not False or (
-        isinstance(first, int) and isinstance(last, int) and verdict.get('samples', 0) + lost == last - first + 1)
-    accepted['identityRangeComplete'] = rangeComplete
-    minimum = (verdict.get('minimumSeconds') or 0) * 60
-    accepted['recordedPixelContinuityPassed'] = bool(
-        rangeComplete and verdict.get('decoderComplete') is not False and (verdict.get('samples') or 0) >= minimum)
-    return accepted
-
-
-def format_change_text(verdict):
-    """One line for a row whose loss was accepted inside a live canvas change, else None."""
-    if not isinstance(verdict, dict) or verdict.get('formatChangeLost') is None:
-        return None
-    lost, repeats = verdict.get('formatChangeLost') or 0, verdict.get('formatChangeRepeats') or 0
-    return f'format change: {lost} lost (accepted)' + (f', {repeats} held' if repeats else '')
-
-
 def switch_held_deliveries(switches):
     """#1674: per live canvas switch, the Program buffer's held repeats delivered in
     its window (programBuffer.heldDeliveries after minus before), with the window's
@@ -601,9 +521,6 @@ def recording_row(output, kind, verdict, proof, bounded):
     if passed and held:
         note = f'held={held} at live canvas switches, counted by the output (#1038)'
         reason = note if reason is None else note + '; ' + reason
-    accepted = format_change_text(verdict)
-    if passed and accepted:
-        reason = accepted if reason is None else accepted + '; ' + reason
     status = (PASS if bounded else UNBOUNDED) if passed else FAIL
     row = {'output': output, 'kind': kind, 'sourceId': None, 'status': status,
            'expected': expected, 'decoded': verdict.get('samples'), 'missing': verdict.get('missing'),
@@ -1060,9 +977,6 @@ def ndi_program_row(verdict, proof):
         status, reason = PASS, None
     if status != FAIL and duplicate_note:
         reason = duplicate_note if reason is None else reason + '; ' + duplicate_note
-    accepted = format_change_text(verdict)
-    if status != FAIL and accepted:
-        reason = accepted if reason is None else accepted + '; ' + reason
     return {'output': output, 'kind': 'ndi-program', 'sourceId': None, 'status': status, 'expected': expected,
             'decoded': verdict.get('samples'), 'missing': verdict.get('missing'), 'repeated': verdict.get('repeated'),
             'reordered': verdict.get('reordered'), 'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}
@@ -1148,9 +1062,7 @@ def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized
             # #1674: NDI sends the buffer's held repeats too; excuse exactly the counted ones.
             identities = [row.get('qaIdentity') if isinstance(row.get('qaIdentity'), int) else None
                           for row in drop_duplicate_deliveries(loaded['program'][1])[0]]
-            switches = read_json(switches_path)
-            identity = apply_counted_repeats(identity, identities, switch_held_deliveries(switches))
-            identity = accept_format_change_loss(identity, identities, switches)
+            identity = apply_counted_repeats(identity, identities, switch_held_deliveries(read_json(switches_path)))
         ndi_row = ndi_program_row(identity, proof)
     else:
         reason = (supplementary['captures'].get('NDI Program') or {}).get('error') or 'no NDI Program capture (graphics/captures.json)'
@@ -1500,12 +1412,11 @@ def run(evidence):
             samples_out=program_identities))
         switches_path = evidence / 'canvas-switches.json'
         if live and switches_path.exists():
-            switches = read_json(switches_path)
-            excused = apply_counted_repeats(verdict, program_identities, switch_held_deliveries(switches))
+            excused = apply_counted_repeats(verdict, program_identities, switch_held_deliveries(read_json(switches_path)))
             if excused is not verdict and 'holdExcuseRefused' not in excused:
                 save('program-counted-holds.json', {'heldExcused': excused['heldExcused'], 'windows': excused['heldWindows'],
                      'rule': '#1674: a missed Program slot is a counted held repeat (#1038)'})
-            verdict = accept_format_change_loss(excused, program_identities, switches)
+            verdict = excused
         admissions, _ = attempt('program-source-admission.json', lambda: json.loads(subprocess.run(
             [tools['node'], str(HERE / 'program-source-admission-capture.mjs'), str(evidence / 'samples.ndjson'),
              str(evidence / 'measurement.json'), *drill.get('programSourceIds', [])],
@@ -1551,12 +1462,11 @@ def run(evidence):
                 samples_out=stream_identities))
             switches_path = evidence / 'canvas-switches.json'
             if live and switches_path.exists():
-                switches = read_json(switches_path)
-                excused = apply_counted_switch_holds(verdict, stream_identities, switches)
+                excused = apply_counted_switch_holds(verdict, stream_identities, read_json(switches_path))
                 if excused is not verdict and 'holdExcuseRefused' not in excused:
                     save('stream-counted-holds.json', {'heldExcused': excused['heldExcused'],
                          'windows': excused['heldWindows'], 'rule': 'owner ruling #1038: held frames pass when counted'})
-                verdict = accept_format_change_loss(excused, stream_identities, switches)
+                verdict = excused
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
 
     if graphics_ftb:

@@ -22,6 +22,12 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   the last picture now leaves while the connection is still held open, so the receiver gets
   it whole.
 
+### Output
+
+- **Fixed: a canvas change could skip Program frames** (#1729). Changing the canvas size live
+  (for example 4K to 1080p) now holds the old picture for the frames the change takes. Before,
+  if the render was already a little late, it could skip frames instead of holding them.
+
 ## [1.6.0] - 2026-12-30
 
 ### Zoom
