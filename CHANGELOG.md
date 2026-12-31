@@ -6,6 +6,8 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
 ### Zoom
 
 - **10 Zoom video feeds (owner ruling 2026-12-22, #1534, #1535).** Pro pulls up to 10 Zoom
