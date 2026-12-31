@@ -144,11 +144,21 @@ realtime** on the GPU path. Slice 1 is the stream only; recording/ISO and macOS
   waited for EOF. Each video PES up to 64 KiB now carries its length; larger ones
   (big keyframes) stay open-ended. Measured: FFmpeg's own delay per picture fell
   from 33.8 to 17.0 ms median at 60 fps (`-c copy`, pictures paced at 60 fps), a
-  frame off every RTMP/SRT/HLS stream. At a stop, `endVideo()` writes a
-  padding-stream PES (stream_id 0xBE) on the video PID, which completes an
-  open-ended last picture. FFmpeg discards the padding itself: same picture
-  count, no decoder message. An AUD-only PES did the same job but reached
-  receivers as `missing picture in access unit`.
+  frame off every RTMP/SRT/HLS stream.
+  **An SRT stop releases its last picture (#1732).** The remaining frame of delay
+  is FFmpeg's H.264/HEVC parser: it completes an access unit only when the next
+  one starts. The last picture of a stream therefore left FFmpeg only at EOF,
+  after the hold, and went out with the SRT close; the receiver dropped what was
+  still in its latency buffer (the v1.6.0 RC drill: the last picture cut to 77 of
+  93 TS packets, `error while decoding MB 98 58`). The #1707 padding PES (0xBE)
+  never reached the parser, so it did not release anything. At a stop,
+  `endVideo()` now writes an access unit delimiter in a video PES of its own, one
+  frame after the last picture: the parser hands the last picture on at once, so
+  it is sent at the start of the hold. The delimiter is left as an access unit
+  with no picture, and the SRT sender drops it before the muxer
+  (`-bsf:v filter_units=remove_types=9`, 35 for HEVC; the mpegts muxer writes the
+  delimiter back on every picture), so no receiver sees `missing picture in
+  access unit`.
   **An SRT stop holds the connection (#1707).** A libsrt receiver plays out of its
   latency buffer, and a close inside that window drops what is still waiting.
   FFmpeg's muxer also keeps the last pictures until audio passes them, then flushes

@@ -16,6 +16,12 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   The Remote gateway and platform services use it only through their dev tooling (wrangler);
   an npm override pins it there too. The Windows app does not ship `ws`.
 
+### Streaming
+
+- **Fixed: an SRT stream could end on a damaged last picture** (#1732). After you press Stop,
+  the last picture now leaves while the connection is still held open, so the receiver gets
+  it whole.
+
 ## [1.6.0] - 2026-12-30
 
 ### Zoom

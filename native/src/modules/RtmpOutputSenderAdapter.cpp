@@ -1694,6 +1694,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // FFmpeg must get NO second input. (Left Windows-only, POSIX declared
     // `-f aac -i pipe:0` beside the TS and FFmpeg split stdin between the two.)
     config.audioInTransportStream = unifiedTsInput_;
+    // #1732: an SRT stop releases its last picture with a delimiter (endVideo).
+    config.endOfVideoDelimiter = unifiedTsInput_ && protocol_.isSrt;
     config.audioSampleFormat = "f32le";
     config.audioInput = audioInput;
     config.container = protocol_.container;
@@ -3092,8 +3094,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const int64_t tailHoldMs = tailSilenceHoldMs_.load(std::memory_order_acquire);
     if (drainedToEnd && unified && transport.started() && tailHoldMs > 0 && lastVideoPts100ns >= 0 &&
         transport.endVideo(wire)) {
-      // The last picture may be an open-ended PES (over 64 KiB): close it now,
-      // not at EOF. Not a picture: no mux video telemetry.
+      // #1732: FFmpeg's parser holds the last picture until the next unit
+      // starts; the delimiter releases it now, at the start of the hold, not at
+      // EOF (it also closes an open-ended PES over 64 KiB). Not a picture: no
+      // mux video telemetry; FFmpeg drops it (endOfVideoDelimiter).
       writeTransportAudioToFfmpeg(wire.data(), wire.size(), 0);
     }
     if (drainedToEnd && unified && transport.started() && tailHoldMs > 0 && !tailSilenceAdts_.empty() &&
