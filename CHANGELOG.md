@@ -15,7 +15,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   9th and 10th for 720p; a feed Zoom refuses at its tier steps down a tier instead of
   dropping. Roster auto-assign fills up to 10 Zoom slots, and a camera-on guest past the
   budget shows "no video: subscription limit (10)". ISO stays at 8; Show Inputs and the wall
-  stay at 16. Not yet checked on a live meeting with 10 guests.
+  stay at 16. Checked live with 10 camera-on guests.
 - **Screen share is a Show Input** (#1462, #1460). It follows whoever is sharing and has its
   own A1 strip. Share audio is in Program, the recordings, NDI and the virtual camera (it was
   dropped before).
@@ -23,7 +23,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   Program and a return bus as its camera and mic. That meeting's sound comes back as the
   "Zoom feed" Show Input with its own A1 strip, and is left out of the return it feeds. It
   joins as a guest or with a second Zoom account, never the operator's. Set it up in
-  Settings → Output → Zoom feed. Owner live check owed (#1538).
+  Settings → Output → Zoom feed. Checked live (#1538).
 
 ### Audio
 
@@ -55,7 +55,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   it starts faster and drops fewer opening frames. An output armed for recording without a
   recording session no longer opens a file or grows memory.
 - **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
-  records from a Program-size tap. 4K outputs drill owed before the release.
+  records from a Program-size tap. Checked live at 4K.
 - **Fixed: Stop on a busy PC could cut off recordings that were still writing their last
   frames** (#1652, #1636). Stop now waits for each file while it is still making progress, up
   to 60 seconds, and gives a file up only after 4 seconds with no progress. When Windows refuses
@@ -141,7 +141,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   (for example H.264, HEVC or AV1) goes straight to Program as GPU frames, with no CPU copy, so
   it plays at its own frame rate. Before, every clip decoded on the CPU, and a 1080p AV1 clip
   played at 17.7 of 29.97 frames a second. A clip without a GPU decoder keeps the CPU path, and
-  the log says why. Owner live check owed.
+  the log says why. Checked live with an AV1 clip.
 - **Fixed: playing a clip could grow memory by up to 34 MB a second and slow every other
   clip** (#1635, #1602). Each clip's video and audio readers queued the other's data without
   limit.
@@ -157,7 +157,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   soft. It now decodes at its own size, capped at the canvas.
 - **Clip audio Media Foundation cannot open** (for example OBS float-PCM MP4) now plays
   through a cached FFmpeg conversion, and the A1 media strip shows No audio, Converting audio
-  or Audio unavailable (#1583, fixes #1407). Live check owed (#1577).
+  or Audio unavailable (#1583, fixes #1407). Checked live (#1577).
 
 ### Browser sources
 
