@@ -148,7 +148,7 @@ Section "CoreVideo Pro" SEC_APP
     ; CEF's Windows sandbox: processes in a less-privileged AppContainer (LPAC) read the browser
     ; host's runtime only where ALL RESTRICTED APPLICATION PACKAGES may (CEF cmake SET_LPAC_ACLS,
     ; Chrome's own installer does the same). Program Files grants it; this per-user folder does not.
-    ; CEF 150 runs no LPAC process yet (docs/reference/cef-updates.md), so a failure is a warning.
+    ; CEF 158 runs no LPAC process yet (docs/reference/cef-updates.md), so a failure is a warning.
     nsExec::ExecToStack '"$SYSDIR\icacls.exe" "$INSTDIR" /grant *S-1-15-2-2:(OI)(CI)(RX) /Q'
     Pop $1
     Pop $2

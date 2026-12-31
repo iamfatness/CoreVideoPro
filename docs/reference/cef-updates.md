@@ -50,7 +50,7 @@ stable update.
    `scripts/qa/browser-host-selftest.ps1` (default), `-StaticPage`, `-LatePaint`, `-DeviceRemoved`,
    `-QuitAtStartup`. Each must print `SELFTEST PASS`.
 7. **Sandbox and folder permission.** While a host runs, list its subprocesses' `--type` and
-   `--service-sandbox-type`. With CEF 150 none runs in a less-privileged AppContainer (LPAC): the network
+   `--service-sandbox-type`. With CEF 150 and 158 (checked 2026-12-30) none runs in a less-privileged AppContainer (LPAC): the network
    service is `none`, storage is `service`, renderer and GPU use restricted tokens, so the per-user
    install folder (`%LOCALAPPDATA%\Programs\CoreVideoPro\<release>`, which grants no application
    packages) works without CEF's `SET_LPAC_ACLS` grant. The installer grants it anyway
