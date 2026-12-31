@@ -2345,7 +2345,8 @@ void GraphicsInstances::restore(Instance& instance) {
     instance.visibility = "awaiting-composition";
     return;
   }
-  if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0 && !tileArmed(instance)) {
+  if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0 && !tileArmed(instance) &&
+      entranceAwaitsComposition(instance)) {
     instance.timeline.clear(); instance.layered.clear();
     instance.awaitingEntrance = true;
     instance.visibility = "awaiting-composition";
@@ -2361,6 +2362,17 @@ std::string GraphicsInstances::motionPhase(const Instance& instance, double now)
 double GraphicsInstances::entranceDurationMs(const Revision& revision) {
   return (layered(revision) ? motionTotal(drawnDefinition(revision)->motionSummary(), revision.entrance, true) :
       (revision.entrance.type != "none" ? revision.entrance.durationMs : 0)) / revision.speed;
+}
+
+// #1719: waiting for the compositor's composition-eligible fact costs a full round trip through the
+// Program composition, which runs a tick behind its plan (D3D11 source budget): the fact for the first
+// plan comes back after the next plan is built, so the entrance's first frame was drawn 3 ticks after
+// the Show while a Hide's exit draws on the next. When the Program revision's complete raster is already
+// prepared on the renderer (a Show requires it) and nothing else gates the draw, the wait proves nothing.
+bool GraphicsInstances::entranceAwaitsComposition(const Instance& instance) {
+  const auto& revision = instance.program;
+  if (!revision || revision->binding || revision->compact) return true;
+  return !resourceMatches(instance.programResource, revision->contentHash);
 }
 
 double GraphicsInstances::exitDurationMs(const Revision& revision) {
@@ -2466,7 +2478,8 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
     } else {
       // An armed tile plate (its tile absent, P4) is never composed until its tile
       // appears, so its entrance starts at once; the tile's arrival fades it in.
-      if (starting && entranceDurationMs(*revision) > 0 && !tileArmed(instance)) instance.awaitingEntrance = true;
+      if (starting && entranceDurationMs(*revision) > 0 && !tileArmed(instance) && entranceAwaitsComposition(instance))
+        instance.awaitingEntrance = true;
       if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
       else startEntrance(instance, monotonicMs_());
     }

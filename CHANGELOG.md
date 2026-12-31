@@ -28,6 +28,14 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   (for example 4K to 1080p) now holds the old picture for the frames the change takes. Before,
   if the render was already a little late, it could skip frames instead of holding them.
 
+### Graphics
+
+- **Faster Show** (#1719). A graphic you show now starts on the next Program frame, the same as
+  a Hide. Before, it started 3 to 4 frames late. In the outputs drill (20 Shows at 60 fps), the
+  time from the core receiving a Show to its first frame leaving Program fell from a median of
+  90 ms (p95 98 ms) to 58 ms (p95 65 ms). Graphics tied to a person's video still wait until
+  that video is drawn.
+
 ## [1.6.0] - 2026-12-30
 
 ### Zoom

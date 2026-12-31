@@ -4,6 +4,7 @@
 #include "graphics/GraphicsTemplate.h"
 #include "core/CaptureDeviceSource.h"
 #include "gtest/gtest.h"
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -861,18 +862,37 @@ TEST(GraphicsInstances, OperationResultPinsAcceptedRevisionAndScopePassesKeepCap
   EXPECT_EQ(100000,plan.layers[0].order); EXPECT_EQ(100001,plan.layers[1].order); EXPECT_EQ(100002,plan.layers[2].order);
 }
 
-TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawSeparately) {
+// #1719: a prepared, unbound Show starts its entrance at once, like a Hide's exit: the next plan carries it
+// drawable, so its first frame is the next composition and never a composition-eligible round trip later.
+TEST(GraphicsInstances, APreparedUnboundShowStartsItsEntranceAtOnce) {
   double now=0; GraphicsInstances state{"test-core",[&]{return now;}};
   ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","scene"},{"sceneId","interview"}})));
   ready(state,1); ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
+  EXPECT_EQ("entering",row(state).getString("visibility")); EXPECT_EQ(1,row(state).getNumber("entrances"));
+  now+=125; CompositorRenderPlan plan; plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
+  EXPECT_FALSE(plan.layers[0].graphicsAwaitingEntrance);
+  EXPECT_TRUE(plan.layers[0].opacity>0 && plan.layers[0].opacity<1);
+}
+// A bound subject is drawn only after its picture, so its entrance still waits for the compositor.
+TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawSeparately) {
+  double now=0; GraphicsInstances state{"test-core",[&]{return now;}};
+  const auto frames=sourceFrames(); state.observeSources({guest()},7,frames);
+  ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","compact-solid"},{"templateVersion",1},{"scope","global"},
+      {"binding",binding(state)},{"fields",Json::Object{{"name","Guest"},{"title",""}}},
+      {"animations",Json::Object{{"in",Json::Object{{"type","fade"},{"durationMs",250}}}}}})));
+  ready(state,1); ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
   now=60000; state.observe({}); EXPECT_EQ("awaiting-composition",row(state).getString("visibility"));
-  CompositorRenderPlan plan; plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
-  EXPECT_TRUE(plan.layers[0].graphicsAwaitingEntrance);
-  EXPECT_NEAR(.125,plan.layers[0].rect.x,.00001); EXPECT_NEAR(396./1080,plan.layers[0].rect.y,.00001);
+  EXPECT_EQ(0,row(state).getNumber("entrances"));
+  const auto graphic=[](const CompositorRenderPlan& plan) {
+    return std::find_if(plan.layers.begin(),plan.layers.end(),[](const auto& layer){return layer.graphicsInstanceId=="featured";});
+  };
+  auto plan=sourcePlan(); state.append(plan,false,frames); ASSERT_NE(plan.layers.end(),graphic(plan));
+  EXPECT_TRUE(graphic(plan)->graphicsAwaitingEntrance);
   ProgramFrame eligible; eligible.frameNumber=10; eligible.graphicsFacts.push_back({"featured",1,"composition-eligible",""}); state.observe(eligible);
   EXPECT_EQ("entering",row(state).getString("visibility")); EXPECT_FALSE(row(state).get("currentlyComposed")->asBool());
-  now+=125; plan.layers.clear(); state.append(plan,false); EXPECT_FALSE(plan.layers[0].graphicsAwaitingEntrance);
-  EXPECT_TRUE(plan.layers[0].opacity>0 && plan.layers[0].opacity<1);
+  now+=125; plan=sourcePlan(); state.append(plan,false,frames); ASSERT_NE(plan.layers.end(),graphic(plan));
+  EXPECT_FALSE(graphic(plan)->graphicsAwaitingEntrance);
+  EXPECT_TRUE(graphic(plan)->opacity>0 && graphic(plan)->opacity<1);
   ProgramFrame drawn; drawn.frameNumber=11; drawn.graphicsFacts.push_back({"featured",1,"draw-submitted",""}); state.observe(drawn);
   EXPECT_TRUE(row(state).get("currentlyComposed")->asBool()); EXPECT_EQ(11,row(state).getNumber("firstDrawSubmittedFrame"));
   drawn.frameNumber=12; drawn.graphicsFacts.clear(); state.observe(drawn); EXPECT_FALSE(row(state).get("currentlyComposed")->asBool());
@@ -885,7 +905,7 @@ TEST(GraphicsInstances, EntranceCounterCountsEntrancesNotProgramUpdates) {
   ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","global"}})));
   ready(state,1); EXPECT_EQ(0,row(state).getNumber("entrances"));
   ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
-  EXPECT_EQ(0,row(state).getNumber("entrances"));  // waiting for composition: nothing has entered yet
+  EXPECT_EQ(1,row(state).getNumber("entrances"));  // prepared and unbound: it enters at once (#1719)
   ProgramFrame frame; frame.frameNumber=10; frame.graphicsFacts.push_back({"featured",1,"composition-eligible",""});
   frame.graphicsFacts.push_back({"featured",1,"draw-submitted",""}); state.observe(frame);
   EXPECT_EQ(1,row(state).getNumber("entrances"));
@@ -1482,12 +1502,9 @@ TEST(GraphicsInstances, LayeredMotionUsesCompositionClockAndReversesWithoutAJump
   const auto trigger = [&](const char* action) {
     return state.apply(request("graphics-instance-trigger", {{"action",action}}));
   };
-  ASSERT_TRUE(trigger("show"));
-  EXPECT_EQ("awaiting-composition", row(state).getString("visibility"));
   now = 1000;
-  ProgramFrame eligible;
-  eligible.graphicsFacts.push_back({"featured",1,"composition-eligible",""});
-  state.observe(eligible);
+  ASSERT_TRUE(trigger("show"));  // prepared and unbound: its clock starts at the Show (#1719)
+  EXPECT_EQ("entering", row(state).getString("visibility"));
   now = 1100;
   ASSERT_TRUE(trigger("hide"));
   CompositorRenderPlan plan;
