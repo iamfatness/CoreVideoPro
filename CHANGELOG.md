@@ -6,6 +6,8 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
 ### Zoom
 
 - **10 Zoom video feeds (owner ruling 2026-12-22, #1534, #1535).** Pro pulls up to 10 Zoom
@@ -54,16 +56,54 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   recording session no longer opens a file or grows memory.
 - **Fixed: a buffered 4K Program recording recorded nothing** (#1582, #1521). It now
   records from a Program-size tap. 4K outputs drill owed before the release.
+- **Fixed: Stop on a busy PC could cut off recordings that were still writing their last
+  frames** (#1652, #1636). Stop now waits for each file while it is still making progress, up
+  to 60 seconds, and gives a file up only after 4 seconds with no progress. When Windows refuses
+  an ISO's first audio, the writer retries instead of dropping the ISO's sound, and an ISO that
+  still loses its audio is named in the take's error.
+- **Fixed: an ISO could drop frames when a disk write stalled under load** (#1702, #1658). Each
+  ISO now holds up to a second of video while a write is blocked, in a buffer sized to the PC's
+  memory. A PC with too little memory for a full second gets the deepest buffer it can afford,
+  and the recording warning says so. A slow file write is logged as `[recording-io]`.
 
 ### Outputs
 
-- **Fixed: NDI Program dropped to about 3 fps for the rest of the show after one slow frame** (#1683).
+- **Fixed: NDI Program dropped to about 3 fps for the rest of the show after one slow frame** (#1688, #1683).
   NDI Program now recovers within a frame or two and keeps its audio in sync. An output whose
   sender falls behind now reads "Behind" with its frame rate instead of "live".
 - **Fixed: after a slow frame the NDI graphics key could drift up to 3 frames against NDI Program**
-  (#1688 follow-up). The key now carries the same frame timecode as the fill.
-- **Fixed: the NDI graphics key went out at the canvas size (4K) while NDI Program is 1080p.** The key is now
-  published at NDI Program's size, scaled the same way, so a downstream keyer lines key and fill up.
+  (#1694). The key now carries the same frame timecode as the fill.
+- **Fixed: the NDI graphics key went out at the canvas size (4K) while NDI Program is 1080p** (#1694).
+  The key is now published at NDI Program's size, scaled the same way, so a downstream keyer lines
+  key and fill up.
+- **Fixed: a live canvas change left a gap in the stream** (#1690, #1697, #1684). The GPU stream
+  sent no picture for 3 Program frames at every canvas change, more after a slow frame, so the
+  stream's timing jumped. Each missed frame is now sent as a repeat of the previous picture and
+  counted as a held frame, and the encoder prepares the new size in the background, so the stream
+  stays on a continuous frame grid. A stream stopped and started again starts its timing afresh.
+- **Fixed: two canvas changes in quick succession could lose frames** (#1686, #1685). A second
+  change before the outputs had finished the first now keeps both; a frame due exactly at the
+  switch always reaches every output.
+- **Fixed: stopping a stream cut off its last frames** (#1711, #1707). This affected SRT, RTMP
+  and HLS. Stop now sends everything already encoded and gives the stream time to finish, and an
+  SRT stop keeps the connection open long enough for the receiver to take its last pictures. Every
+  SRT, RTMP and HLS stream also reaches the destination about one frame sooner. Each stop's result
+  is published as `lastStop`.
+- **Fixed: a stream with no Program audio never ended cleanly at Stop** (#1715, #1708). It was
+  always cut off at the deadline, so the end of the stream was lost. A silent stream now carries
+  silence that ends when the stream does.
+- **Fixed: the Stream button's Stop skipped the SRT hold** (#1724, #1707). The stop fix above ran
+  only when the sender was stopped directly. The operator's Stop ended FFmpeg at once, so an SRT
+  receiver could still lose the last pictures. Stop now runs the full drain and hold from the
+  Stream button and the control API.
+- **Fixed: a working stream could be restarted when its writer stalled** (#1721, #1718). The
+  stream kept delivering, but its status froze, so it read as dead and was restarted; an SRT
+  listener that takes one caller then refused the reconnect. A stalled writer on a stream that
+  is still delivering is now reported (`writer-stalled`, with a warning) and not restarted. A
+  stream that stops delivering is still restarted.
+- **Fixed: turning on NDI with its graphics key could hold Program frames** (#1723, #1720). The
+  key's resources were built on the render thread, which stalled it for up to 46 ms. They are
+  now built in the background; the key starts a few frames later and Program never waits.
 - **Fixed: a 4K stream with a 4K canvas went out black** (#1612). Every output now scales from
   Program to its own render size, up or down, and a canvas change applies live with no restart.
 - **Changed: the canvas is the size Program renders, with or without outputs on** (#1612).
@@ -73,6 +113,13 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   (`WARNING canvas-upgrade`).
 - **"No picture" on the STREAM cell** when a stream's encoded video carries no Program picture
   while Program moves (#1612).
+- **Fixed: a fade to black raised a false "no Program picture" alert on the stream** (#1682,
+  #1679). The alert now checks that Program pictures reach the encoder, not how small the
+  encoded picture is, so a black Program is no longer mistaken for a missing one.
+- **Changed: above 1080p, the Program buffer holds at least 3 frames** (#1653, #1640). At 2
+  frames, a 4K canvas lost one frame in 30 minutes when a single GPU readback ran long. At 1080p
+  and below, the Settings choice of 2 or 3 still applies. Above 1080p this adds one frame of
+  delay.
 - **Fixed: a Program frame that missed its slot left a hole in some outputs** (#1674). It
   happened most at a live canvas change. The recording wrote a timestamp gap, and NDI and the
   raw stream path did not count the loss. Now every output gets the previous picture again for
@@ -90,6 +137,14 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ### Media
 
+- **Clips decode on the GPU on Windows** (#1601, #1590). A clip the graphics card can decode
+  (for example H.264, HEVC or AV1) goes straight to Program as GPU frames, with no CPU copy, so
+  it plays at its own frame rate. Before, every clip decoded on the CPU, and a 1080p AV1 clip
+  played at 17.7 of 29.97 frames a second. A clip without a GPU decoder keeps the CPU path, and
+  the log says why. Owner live check owed.
+- **Fixed: playing a clip could grow memory by up to 34 MB a second and slow every other
+  clip** (#1635, #1602). Each clip's video and audio readers queued the other's data without
+  limit.
 - **Clips the GPU cannot decode get a GPU copy (#1670).** Importing a ProRes clip (or any clip
   the GPU cannot decode) asks Convert or Keep original; the clip's menu on the Media page offers
   Convert for clips already in shows. The copy is HEVC at the clip's own size and frame rate
@@ -103,6 +158,23 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 - **Clip audio Media Foundation cannot open** (for example OBS float-PCM MP4) now plays
   through a cached FFmpeg conversion, and the A1 media strip shows No audio, Converting audio
   or Audio unavailable (#1583, fixes #1407). Live check owed (#1577).
+
+### Browser sources
+
+- **Browser sources and Web page rows run on a built-in Chromium (CEF) instead of Microsoft
+  WebView2** (#1571: #1587, #1588, #1589, #1591, #1603, #1604, #1605). Pages render on
+  Program's own clock at 60 frames a second and reach Program on the GPU with no CPU copy.
+  Each browser source shows its health in its status. The installer is about 112 MB larger;
+  #1626 trimmed 9.9 MB of that.
+- **Browser sources up to 3840x2160** (#1642). Sizes 3840x2160, 2560x1440, 1920x1080, 1280x720
+  and 960x540, following the GPU tier: under 8 GB of video memory, up to 1080p unless the
+  limits are lifted in Settings.
+- **Fixed: a browser source could freeze while still showing as live** when Chromium's GPU
+  process was lost (#1614, #1607). The source now notices and restarts its page. A page that is
+  slow to start no longer reads as a problem once it has settled (#1608).
+- **Honest frame counts for browser sources** (#1630, #1641, #1645, #1609). A frame an
+  animating page missed counts as late, not as a harmless held frame. Browser acceptance with 4
+  sources and 8 Zoom feeds at Program buffer 3 passed (#1609).
 
 ### CoreVideo Remote
 
@@ -119,6 +191,8 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   A1 monitor audio (#1473, #1476, #1487, #1490, #1494, #1499, #1504, #1505).
 - **Invite links lock to the first device** that opens them, with an admin Release
   (#1540). One presence entry per person (#1527).
+- **Fixed:** turning remote video off, or off and quickly on again, could leave the old session
+  open at the ingest, so the next publish could be refused (#1696, #1700, #1675, #1698).
 - **Fixed:** re-enabling remote video crashed (#1508). Oversized state frames are trimmed
   instead of skipped (#1515). Security: an open redirect after sign-in (#1483).
 
@@ -134,6 +208,9 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   Starter scenes move like any other. The order is saved with the show and is the order
   Remote TD and `scene.list` show. A scene's Remote TD key stays with the scene when it
   moves; shows saved before this keep their order and keys.
+- **Faster graphics Show** (#1728, #1716). A Show of a changed graphic went out at the next
+  state poll, up to 250 ms late. It now goes out as soon as the core has the graphic ready.
+  Click to the first frame on Program: 409 ms median before, 195 ms after.
 
 ### Account and licence
 
@@ -154,6 +231,19 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 ### QA tooling
 
 - Glass-to-glass latency harness, `scripts/qa/latency-harness.ps1` (#1584).
+- Graphics diagnostics count Preview tie changes and graphics that were not drawn (#1581, #1580).
+- Each graphic's exit length (`programExitMs`) and a Hide's timing from request to the first
+  exiting frame out of Program (`programExitTiming`) are published in the graphics snapshot
+  (#1703, #1710, #1705). Measurement only.
+- A Show's timing from request to the first Program frame (`programEntryTiming`, #1728), and a
+  `latency:` line in `launch.log` for each graphics press (#1714, #1705). Measurement only.
+- A stream destination call that runs over 1 s is logged with its stage
+  (`[asyncOutput] SLOW worker call`), and the outputs drill samples each destination's worker
+  (#1726, #1718).
+- `COREVIDEO_QA_FORCE_COMMIT_FREE_MB` forces the free system memory the core reads, to test the
+  low-memory warning (#1717). QA only; nothing sets it.
+- The outputs drill's NDI captures keep up at 4K, and its fade-to-black NDI check places frames
+  by timecode (#1693, #1689).
 - Tests never touch the owner's CoreVideo Pro data (#1503).
 
 ## [macOS 1.0.0] - unreleased
