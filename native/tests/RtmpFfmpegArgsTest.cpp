@@ -381,6 +381,33 @@ TEST(RtmpFfmpegArgs, UnifiedTransportIsOneInputRemuxWithNoInputClock) {
   }
 }
 
+// #1732: an SRT stop releases its last picture with a delimiter-only access unit
+// (EncodedVideoTransportStream::endVideo). FFmpeg drops that unit before the
+// muxer, and only on the sender that writes it.
+TEST(RtmpFfmpegArgs, TheSrtStopDelimiterIsDroppedBeforeTheMuxer) {
+  auto config = baseConfig();
+  config.videoBitstreamInput = true;
+  config.timestampedVideoInput = true;
+  config.hasAudio = true;
+  config.audioBitstreamInput = true;
+  config.audioInTransportStream = true;
+  config.container = "mpegts";
+  config.endpoint = "srt://127.0.0.1:9000?mode=caller&transtype=live&latency=120000&linger=1";
+  config.endOfVideoDelimiter = true;
+  for (const auto& [codec, types] : {std::pair<const char*, const char*>{"h264", "9"}, {"hevc", "35"}}) {
+    config.videoBitstreamCodec = codec;
+    const auto args = buildRtmpFfmpegArguments(config);
+    EXPECT_NE(args.find(std::string("-c:v copy -bsf:v filter_units=remove_types=") + types + " -c:a copy"),
+              std::string::npos) << args;
+  }
+  config.endOfVideoDelimiter = false;
+  EXPECT_EQ(buildRtmpFfmpegArguments(config).find("filter_units"), std::string::npos);
+  // Not without the unified transport stream: endVideo() is never written there.
+  config.endOfVideoDelimiter = true;
+  config.audioInTransportStream = false;
+  EXPECT_EQ(buildRtmpFfmpegArguments(config).find("filter_units"), std::string::npos);
+}
+
 // Shared AAC being available is not audio being present. With no real audio
 // the second input is lavfi anullsrc PCM, which must be ENCODED: copying raw
 // PCM into FLV is refused ("FLV does not support sample rate 48000").
@@ -595,8 +622,10 @@ TEST(EncodedVideoTransportStream, PacketBoundariesPreservePayloadBytes) {
 }
 
 // #1707: a video PES that fits declares its length (a demuxer hands the picture on
-// at its last byte, not at the next picture's start); a larger one stays open,
-// and endVideo() closes it with a padding-stream PES that demuxers discard.
+// at its last byte, not at the next picture's start); a larger one stays open.
+// #1732: endVideo() starts the next access unit with a delimiter-only PES one frame
+// after the last picture, so FFmpeg's parser releases the last picture (and an
+// open-ended PES ends).
 TEST(EncodedVideoTransportStream, AVideoPesThatFitsDeclaresItsLength) {
   for (size_t size : {size_t{7}, size_t{65000}, size_t{65600}, size_t{300000}}) {
     EncodedVideoTransportStream stream;
@@ -620,10 +649,27 @@ TEST(EncodedVideoTransportStream, AVideoPesThatFitsDeclaresItsLength) {
     EXPECT_EQ(end[1] & 0x40, 0x40) << "starts a PES on the video PID";
     EXPECT_EQ(((end[1] & 0x1f) << 8) | end[2], 0x100);
     const auto endPes = videoPes(end);
-    ASSERT_EQ(endPes.size(), size_t{7});
-    EXPECT_EQ(endPes[3], uint8_t{0xbe}) << "a padding stream, not a picture";
-    EXPECT_EQ((size_t{endPes[4]} << 8) | endPes[5], size_t{1});
+    ASSERT_EQ(endPes.size(), size_t{14 + 7});
+    EXPECT_EQ(endPes[3], uint8_t{0xe0}) << "a video PES the parser reads";
+    EXPECT_EQ((size_t{endPes[4]} << 8) | endPes[5], endPes.size() - 6) << "bounded: handed on at its last byte";
+    EXPECT_EQ(pesPts(endPes), uint64_t{1500}) << "one frame after the last picture";
+    EXPECT_TRUE(std::equal(std::begin(aud), std::end(aud), endPes.begin() + 14)) << "an HEVC delimiter, nothing else";
   }
+  EncodedVideoTransportStream h264(EncodedVideoTransportStream::Codec::H264);
+  std::vector<uint8_t> picture{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21};
+  GpuEncodedChunk chunk;
+  chunk.data = picture.data(); chunk.size = picture.size(); chunk.timingValid = true;
+  chunk.pts100ns = chunk.dts100ns = 100000000;
+  chunk.duration100ns = 166667;
+  std::vector<uint8_t> wire, end;
+  ASSERT_TRUE(h264.packetize(chunk, wire));
+  ASSERT_TRUE(h264.endVideo(end));
+  const auto endPes = videoPes(end);
+  const std::vector<uint8_t> h264Aud{0, 0, 0, 1, 0x09, 0xf0};
+  ASSERT_EQ(endPes.size(), size_t{14} + h264Aud.size());
+  EXPECT_TRUE(std::equal(h264Aud.begin(), h264Aud.end(), endPes.begin() + 14)) << "an H.264 delimiter";
+  EncodedVideoTransportStream unstarted;
+  EXPECT_FALSE(unstarted.endVideo(end));
 }
 
 TEST(EncodedVideoTransportStream, MissingTimingDoesNotInventAClock) {

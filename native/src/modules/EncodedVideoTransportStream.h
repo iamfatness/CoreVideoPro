@@ -74,6 +74,8 @@ class EncodedVideoTransportStream {
     }
     started_ = true;
     lastDts_ = chunk.dts100ns;
+    lastPts_ = (std::max)(lastPts_, pts);
+    lastDuration_ = chunk.duration100ns > 0 ? ticks(chunk.duration100ns) : lastDuration_;
 
     std::vector<uint8_t> pes{0, 0, 1, 0xe0, 0, 0, 0x80,
                              static_cast<uint8_t>(pts == dts ? 0x80 : 0xc0),
@@ -96,7 +98,7 @@ class EncodedVideoTransportStream {
     // it waits for the NEXT picture's start: one frame interval of latency on
     // every picture (measured: FFmpeg's own delay per picture 33.8 -> 17.0 ms
   // median at 60 fps), and the last picture of a stream waits for EOF. Larger
-    // pictures (big keyframes) stay open; endVideo() closes the last one at a stop.
+    // pictures (big keyframes) stay open. endVideo() releases the last one at a stop.
     if (pes.size() - 6 <= 0xffff) {
       pes[4] = static_cast<uint8_t>((pes.size() - 6) >> 8);
       pes[5] = static_cast<uint8_t>(pes.size() - 6);
@@ -105,17 +107,29 @@ class EncodedVideoTransportStream {
     return true;
   }
 
-  // #1707: ends the stream's video at a stop. An open-ended last PES (a picture
-  // over 64 KiB) is complete only when the next PES starts on its PID, so this
-  // starts one: a padding-stream PES (stream_id 0xBE), which demuxers discard.
-  // FFmpeg then hands the last picture on and emits nothing for the padding
-  // (measured: same picture count, no decoder message). An AUD-only PES did the
-  // same job but reached receivers as an access unit with no picture ("missing
-  // picture in access unit").
+  // #1707/#1732: ends the stream's video at a stop. FFmpeg's TS demuxer hands
+  // each video PES to its H.264/HEVC parser, which completes an access unit
+  // only when the NEXT one starts: the last picture of a stream stayed inside
+  // FFmpeg until stdin closed, went out with the SRT close, and the receiver
+  // dropped what was still in its latency buffer (#1732: the last picture cut
+  // to 77 of 93 TS packets). A padding PES (0xBE, the first #1707 attempt)
+  // completes an open-ended PES but never reaches the parser, so it did not
+  // release the picture. This is an access unit delimiter in a PES of its own,
+  // one frame after the last picture: the parser sees the next unit start and
+  // hands the last picture on at once, so it is sent at the start of the stop's
+  // hold. The delimiter is left as an access unit with no picture; the SRT
+  // sender drops it with filter_units (srtEndOfVideoDelimiterBsf), so no
+  // receiver ever sees it ("missing picture in access unit").
   bool endVideo(std::vector<uint8_t>& output) {
     output.clear();
     if (!started_) return false;
-    const std::vector<uint8_t> pes{0, 0, 1, 0xbe, 0, 1, 0xff};
+    const uint64_t pts = lastPts_ + (lastDuration_ > 0 ? lastDuration_ : 1);
+    std::vector<uint8_t> pes{0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5};
+    timestamp(pes, 2, pts);
+    if (codec_ == Codec::Hevc) pes.insert(pes.end(), {0, 0, 0, 1, 0x46, 1, 0x50});
+    else pes.insert(pes.end(), {0, 0, 0, 1, 0x09, 0xf0});
+    pes[4] = static_cast<uint8_t>((pes.size() - 6) >> 8);
+    pes[5] = static_cast<uint8_t>(pes.size() - 6);
     emit(output, pes, kVideoPid, videoCounter_, nullptr, false);
     return true;
   }
@@ -207,6 +221,7 @@ class EncodedVideoTransportStream {
   bool started_ = false, audioStarted_ = false;
   int64_t epoch_ = 0, lastDts_ = 0, lastAudioPts_ = 0;
   uint64_t tableDts_ = 0;
+  uint64_t lastPts_ = 0, lastDuration_ = 0;  // 90 kHz: the latest picture PTS and step, for endVideo()
   uint8_t patCounter_ = 0, pmtCounter_ = 0, videoCounter_ = 0, audioCounter_ = 0;
 };
 

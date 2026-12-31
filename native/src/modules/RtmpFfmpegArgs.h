@@ -133,6 +133,12 @@ struct RtmpFfmpegArgsConfig {
   // the video (both PTS written by the core). Requires timestampedVideoInput
   // and audioBitstreamInput; there is then no second input at all.
   bool audioInTransportStream = false;
+  // #1732: the SRT stop ends the core's TS with an access unit delimiter in a
+  // PES of its own (EncodedVideoTransportStream::endVideo), so FFmpeg's parser
+  // releases the last picture while the connection is held. The delimiter
+  // itself is left as an access unit with no picture; filter_units drops it
+  // (the mpegts muxer writes the delimiter back on every picture).
+  bool endOfVideoDelimiter = false;
   int audioChannels = 2;
   int audioSampleRate = 48000;
   int audioBitrateKbps = 160;
@@ -309,6 +315,8 @@ inline std::string buildRtmpFfmpegArguments(const RtmpFfmpegArgsConfig& config) 
       args << " -re -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000";
     }
     args << " -map 0:v:0 -map " << (unifiedInput ? "0" : "1") << ":a:0 -c:v copy";
+    if (unifiedInput && config.endOfVideoDelimiter)
+      args << " -bsf:v filter_units=remove_types=" << (hevc ? "35" : "9");
     if (hevc && !config.timestampedVideoInput) args << " -bsf:v setts=ts=N/(" << fps << "*TB)";
     // Only REAL shared AAC is copied. The silent fallback input is anullsrc
     // PCM, which FLV refuses to carry raw; it is encoded like any PCM.

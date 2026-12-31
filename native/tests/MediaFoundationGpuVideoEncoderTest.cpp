@@ -811,16 +811,21 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
   // `Silent`: no Program audio at all; the sender's own silence pipe must let
   // FFmpeg reach EOF and flush, not be ended at the deadline (#1708).
   enum class Audio { SharedAac, Pcm, Silent };
+  // `latencyMs`: the SRT latency of both ends. #1732: the outputs drill's 600 ms
+  // (a hold of 750 ms) is where the last picture, flushed by FFmpeg only at EOF,
+  // went out with the close and the receiver cut it.
   struct StopCase {
     Audio audio;
     int frames;
     bool large;
+    int latencyMs = 120;
   };
   const StopCase cases[] = {{Audio::SharedAac, 75, false}, {Audio::SharedAac, 140, false},
                             {Audio::SharedAac, 205, false}, {Audio::Pcm, 75, false},
                             {Audio::Pcm, 140, false},       {Audio::Pcm, 205, false},
                             {Audio::SharedAac, 75, true},   {Audio::SharedAac, 140, true},
-                            {Audio::Silent, 75, false},     {Audio::Silent, 140, false}};
+                            {Audio::Silent, 75, false},     {Audio::Silent, 140, false},
+                            {Audio::SharedAac, 110, false, 600}, {Audio::SharedAac, 175, false, 600}};
   int run = 0;
   bool keepWork = false;
   std::string countMismatches;
@@ -835,7 +840,8 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     // so the count is what reached the receiver, not what a remuxer kept.
     auto sink = startProcessLogged("\"" + (ffmpegDir / "ffmpeg.exe").string() + "\" -hide_banner -loglevel error -y "
                                    "-f data -i \"srt://127.0.0.1:" + std::to_string(port) +
-                                   "?mode=listener&latency=120000\" -map 0 -c copy -f data \"" + received.string() + "\"",
+                                   "?mode=listener&latency=" + std::to_string(stopCase.latencyMs * 1000) +
+                                   "\" -map 0 -c copy -f data \"" + received.string() + "\"",
                                    work / ("sink-" + std::to_string(run) + ".log"));
     ASSERT_NE(sink.process, nullptr) << "could not start the SRT listener";
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -849,6 +855,7 @@ TEST(StreamStop, RepeatedMidStreamStopsLeaveEveryFrameDecodableAndCounted) {
     settings.host = "127.0.0.1";
     settings.port = port;
     settings.mode = "caller";
+    settings.latencyMs = stopCase.latencyMs;
     settings.ffmpegBinDirectory = ffmpegDir.string();
     settings.videoCodec = "h265";
     settings.width = plan.width;
