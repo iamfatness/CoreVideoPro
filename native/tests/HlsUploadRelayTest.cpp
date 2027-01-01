@@ -256,60 +256,6 @@ TEST(HlsUploadRelay, AnOriginWhoseCertificateIsNotAcceptedReceivesNothing) {
   relay.reset();
 }
 
-// The whole path on the real sender: an https HLS destination whose origin is
-// refused fails loudly with the certificate sentence, reads "verified" (the
-// uploads WERE checked), and uploads nothing.
-TEST(HlsUploadRelay, TheHlsSenderFailsARefusedOriginAndUploadsNothing) {
-  std::error_code missing;
-  if (!std::filesystem::exists(std::filesystem::path("C:\\ffmpeg\\bin") / "ffmpeg.exe", missing)) {
-    std::fprintf(stderr, "[  SKIPPED ] HlsUploadRelay.TheHlsSenderFailsARefusedOriginAndUploadsNothing"
-                         " (ffmpeg absent at C:\\ffmpeg\\bin) - this test did NOT run\n");
-    return;
-  }
-  Wsa wsa;
-  NotTlsOrigin origin;
-  ASSERT_GT(origin.port(), 0);
-  auto sender = createHlsOutputSender();
-  ASSERT_NE(sender, nullptr);
-  ProgramFrame frame{64, 36, 2, 7, "hls-relay", "d3d11"};
-  frame.programFullBgra.width = 64;
-  frame.programFullBgra.height = 36;
-  frame.programFullBgra.bgra.assign(64u * 36u * 4u, 0x10);
-  OutputDestinationSettings settings;
-  settings.id = "hls";
-  settings.label = "HLS";
-  settings.protocol = "hls";
-  settings.url = "https://127.0.0.1:" + std::to_string(origin.port()) + "/live/index.m3u8";
-  settings.ffmpegBinDirectory = "C:\\ffmpeg\\bin";
-  settings.videoCodec = "h264";
-  OutputSender record;
-  bool sawVerified = false;
-  const auto wallStart = std::chrono::steady_clock::now();
-  while (std::chrono::steady_clock::now() - wallStart < std::chrono::seconds(30)) {
-    const double elapsedMs = static_cast<double>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wallStart).count());
-    ++frame.frameNumber;
-    const auto session = sender->sync({"hls"}, &frame, elapsedMs, {settings});
-    std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    if (session.senders.empty()) continue;
-    record = session.senders.front();
-    if (record.lastResultCode == "ffmpeg-missing" || record.lastResultCode == "runtime-missing") {
-      std::fprintf(stderr, "[  SKIPPED ] (%s) - this test did NOT run\n", record.lastResultCode.c_str());
-      return;
-    }
-    sawVerified = sawVerified || record.tlsVerification == "verified";
-    if (record.lastResultCode == kHlsTlsVerificationFailedCode) break;
-  }
-  EXPECT_EQ(record.lastResultCode, kHlsTlsVerificationFailedCode) << record.lastError;
-  EXPECT_EQ(record.status, "failed");
-  EXPECT_EQ(record.lastError.rfind("The HLS server's certificate could not be verified, so nothing was uploaded.", 0), 0u)
-      << record.lastError;
-  EXPECT_EQ(record.lastError.find("company certificate authority"), std::string::npos) << record.lastError;
-  EXPECT_TRUE(sawVerified) << "the sender never said its uploads are certificate-checked";
-  EXPECT_EQ(origin.cleartextRequests(), 0) << "a segment or playlist reached a refused origin";
-  (void)sender->sync({}, nullptr, 60'000, {settings});
-  sender.reset();
-}
 #endif
 
 }  // namespace

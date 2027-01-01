@@ -4,6 +4,7 @@
 #include "modules/OutputFfmpegProcess.h"
 #include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
+#include "modules/HlsTlsPolicy.h"
 #include "modules/Interfaces.h"
 #include "modules/IsolatedOutputSender.h"
 #include "modules/MediaFoundationGpuVideoEncoder.h"
@@ -1301,6 +1302,96 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     EXPECT_EQ(pictures, stop->videoUnitsWritten) << tag << ": sent and segmented pictures differ";
   }
   fs::remove_all(work, missing);
+}
+
+// #1329 on the real HLS sender: an https destination whose origin cannot pass
+// WinHTTP's certificate check fails loudly with the certificate sentence, says
+// its uploads were checked ("verified"), and nothing reaches the origin in the
+// clear. The origin answers TLS with plain HTTP, so no certificate is accepted.
+TEST(StreamStop, AnHttpsHlsOriginThatFailsTheCertificateCheckGetsNoUpload) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the HLS relay proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  WSADATA wsa{};
+  ASSERT_EQ(::WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+  const SOCKET listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int length = sizeof(address);
+  ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+  ASSERT_EQ(::listen(listener, 8), 0);
+  ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length), 0);
+  std::atomic<int> connections{0}, cleartext{0};
+  std::thread originThread([&] {
+    for (;;) {
+      const SOCKET client = ::accept(listener, nullptr, nullptr);
+      if (client == INVALID_SOCKET) return;
+      ++connections;
+      DWORD timeoutMs = 5000;
+      ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+      char buffer[4096];
+      const int got = ::recv(client, buffer, sizeof(buffer), 0);
+      if (got > 0) {
+        const std::string text(buffer, static_cast<size_t>(got));
+        if (text.find("PUT ") != std::string::npos || text.find("#EXTM3U") != std::string::npos) ++cleartext;
+      }
+      const char* answer = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      ::send(client, answer, static_cast<int>(std::strlen(answer)), 0);
+      ::closesocket(client);
+    }
+  });
+
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  auto sender = corevideo::modules::createHlsOutputSender();
+  ASSERT_NE(sender, nullptr);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "hls";
+  settings.label = "HLS";
+  settings.protocol = "hls";
+  settings.url = "https://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/live/playlist.m3u8";
+  settings.ffmpegBinDirectory = ffmpegDir.string();
+  settings.videoCodec = "h264";
+  settings.width = plan.width;
+  settings.height = plan.height;
+  settings.fps = 60;
+  corevideo::modules::OutputSender record;
+  bool sawVerified = false;
+  double elapsedMs = 0;
+  auto next = std::chrono::steady_clock::now();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 60 * 20; ++i) {
+    const int64_t sourceFrame = start.time_since_epoch().count() + i;
+    auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+    frame.programFullBgra.width = plan.width;
+    frame.programFullBgra.height = plan.height;
+    frame.programFullBgra.bgra = programPixels;
+    const auto session = sender->sync({"hls"}, &frame, elapsedMs, {settings}, nullptr, 0, 0);
+    if (!session.senders.empty()) {
+      record = session.senders.front();
+      sawVerified = sawVerified || record.tlsVerification == "verified";
+      if (record.lastResultCode == corevideo::modules::kHlsTlsVerificationFailedCode) break;
+    }
+    elapsedMs += 1000.0 / 60.0;
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  (void)sender->sync({}, nullptr, elapsedMs);
+  sender.reset();
+  ::closesocket(listener);
+  originThread.join();
+  ::WSACleanup();
+  EXPECT_EQ(record.lastResultCode, corevideo::modules::kHlsTlsVerificationFailedCode) << record.lastError;
+  EXPECT_EQ(record.status, "failed");
+  EXPECT_EQ(record.lastError.rfind("The HLS server's certificate could not be verified, so nothing was uploaded.", 0),
+            0u) << record.lastError;
+  EXPECT_EQ(record.lastError.find("company certificate authority"), std::string::npos) << record.lastError;
+  EXPECT_TRUE(sawVerified) << "the sender never said its uploads are certificate-checked";
+  EXPECT_GE(connections.load(), 1) << "nothing ever tried the origin";
+  EXPECT_EQ(cleartext.load(), 0) << "a playlist or segment reached a refused origin";
 }
 
 // #1715 re-review: on the raw path (FFmpeg encodes), a silent stream's silence is
