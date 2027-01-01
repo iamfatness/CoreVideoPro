@@ -22,6 +22,12 @@
 //     Free-run without --dump-bmp is refused: in production only the core's
 //     Program clock may drive frames (spec §4).
 //
+//   OGraf harness (OGraf lane 2 Task 4): --ograf-harness --control-pipe <pipe name>
+//     --ograf-cache <dir> --profile-key <key>, plus the ring arguments. The page is
+//     fixed (kOgrafHarnessUrl), so --url is refused. --profile-key names the
+//     profile folder in place of the URL's origin (every target shares one origin,
+//     and one origin is capped at 8 profile slots); it is a plain folder name.
+//
 // Exactly one thing drives the frame clock: the core's doorbell (ring arguments,
 // no free-run) or --free-run-fps (self-test; with the ring arguments the host
 // free-runs into the named ring, which the self-test reads). The Task 4 BGRA bridge (--shm,
@@ -36,6 +42,10 @@
 #include <vector>
 
 namespace corevideo::browserhost {
+
+// The page every OGraf target loads (OGraf lane 2 Task 4), served by the host's
+// own scheme handler from the embedded harness and the revision cache.
+inline constexpr const char* kOgrafHarnessUrl = "https://ograf.corevideo.invalid/harness.html";
 
 struct AdapterLuid {
   int32_t high = 0;
@@ -60,6 +70,12 @@ struct HostOptions {
   std::string dumpBmpPath;
   int dumpAfterMs = 6000;
   int exitAfterMs = 0;  // 0 = until stdin EOF / quit
+
+  // OGraf harness mode.
+  bool ografHarness = false;
+  std::string controlPipe;  // a local named pipe, \\.\pipe\... (UTF-8)
+  std::string ografCache;   // the revision cache root (UTF-8)
+  std::string profileKey;   // the profile folder name, "ograf-program-1"
 };
 
 namespace detail {
@@ -199,12 +215,51 @@ inline bool parseHostOptions(const std::vector<std::string>& args, HostOptions& 
         error = "--exit-after-ms must be within 0..3600000";
         return false;
       }
+    } else if (arg == "--ograf-harness") {
+      options.ografHarness = true;
+    } else if (arg == "--control-pipe") {
+      if (!value(options.controlPipe)) return false;
+    } else if (arg == "--ograf-cache") {
+      if (!value(options.ografCache)) return false;
+    } else if (arg == "--profile-key") {
+      if (!value(options.profileKey)) return false;
+      bool plain = !options.profileKey.empty() && options.profileKey.size() <= 64;
+      for (const char c : options.profileKey) {
+        plain = plain && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
+      }
+      if (!plain) {
+        error = "--profile-key must be 1..64 of a-z, 0-9 and '-'";
+        return false;
+      }
     } else {
       error = "unknown argument '" + arg + "'";
       return false;
     }
   }
 
+  const bool anyHarness = !options.controlPipe.empty() || !options.ografCache.empty() || !options.profileKey.empty();
+  if (options.ografHarness) {
+    if (!options.url.empty()) {
+      error = "--url is refused with --ograf-harness (the harness page is fixed)";
+      return false;
+    }
+    const char* missing = options.controlPipe.empty()  ? "--control-pipe"
+                          : options.ografCache.empty() ? "--ograf-cache"
+                          : options.profileKey.empty() ? "--profile-key"
+                                                       : nullptr;
+    if (missing != nullptr) {
+      error = std::string(missing) + " is required with --ograf-harness";
+      return false;
+    }
+    if (options.controlPipe.rfind(R"(\\.\pipe\)", 0) != 0) {
+      error = R"(--control-pipe must be a local named pipe (\\.\pipe\...))";
+      return false;
+    }
+    options.url = kOgrafHarnessUrl;
+  } else if (anyHarness) {
+    error = "--control-pipe, --ograf-cache and --profile-key need --ograf-harness";
+    return false;
+  }
   if (options.url.empty()) {
     error = "--url is required";
     return false;
@@ -224,6 +279,10 @@ inline bool parseHostOptions(const std::vector<std::string>& args, HostOptions& 
       return false;
     }
     options.clocked = true;
+  }
+  if (options.ografHarness && !options.clocked) {
+    error = "--core-pid is required with --ograf-harness (the frame ring arguments)";
+    return false;
   }
   if (options.freeRunFps > 0 && options.dumpBmpPath.empty()) {
     error = "free-run is self-test only";

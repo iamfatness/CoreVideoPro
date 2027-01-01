@@ -2,6 +2,7 @@
 
 #include "cef/FrameRingWriter.h"
 #include "cef/HostExit.h"
+#include "cef/HostOptions.h"
 #include "cef/UiTask.h"
 
 #include <cstdio>
@@ -9,8 +10,13 @@
 
 namespace corevideo::browserhost {
 
-OsrClient::OsrClient(FrameRingWriter& writer, HostExit& exit, int width, int height)
-    : writer_(writer), exit_(exit), width_(width), height_(height), closed_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+OsrClient::OsrClient(FrameRingWriter& writer, HostExit& exit, int width, int height, bool harnessMode)
+    : writer_(writer),
+      exit_(exit),
+      width_(width),
+      height_(height),
+      harnessMode_(harnessMode),
+      closed_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 
 OsrClient::~OsrClient() {
   if (closed_ != nullptr) CloseHandle(closed_);
@@ -41,6 +47,24 @@ void OsrClient::markNeverCreated() { SetEvent(closed_); }
 
 void OsrClient::invalidate() {
   if (browser_) browser_->GetHost()->Invalidate(PET_VIEW);
+}
+
+void OsrClient::deliverToHarness(std::string json) {
+  CefRefPtr<OsrClient> self(this);
+  postToUi([self, json = std::move(json)] {
+    if (!self->browser_ || self->closeRequested_) return;
+    self->browser_->GetMainFrame()->ExecuteJavaScript(
+        "globalThis.cvpOgraf && globalThis.cvpOgraf.receive(" + json + ");", kOgrafHarnessUrl, 0);
+  });
+}
+
+bool OsrClient::OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool,
+                               bool) {
+  if (!harnessMode_ || !frame->IsMain()) return false;
+  const std::string url = request->GetURL().ToString();
+  if (url == kOgrafHarnessUrl) return false;
+  std::fprintf(stderr, "[browser-host] OGraf target navigation BLOCKED (%s)\n", url.c_str());
+  return true;
 }
 
 bool OsrClient::waitClosed(DWORD timeoutMs) { return WaitForSingleObject(closed_, timeoutMs) == WAIT_OBJECT_0; }

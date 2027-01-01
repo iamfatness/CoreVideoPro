@@ -573,3 +573,58 @@ TEST(ProfileKey, NonHttpUrlsShareTheLocalFolder) {
   EXPECT_EQ(browserhost::profileKeyUtf8("file:///C:/a.html"), browserhost::profileKeyUtf8("data:text/html,x"));
   EXPECT_EQ(browserhost::profileKeyUtf8("file:///C:/a.html").rfind("local-", 0), 0u);
 }
+
+// OGraf lane 2 Task 4: harness mode. The URL is fixed (the harness page), so
+// --url is refused; the control pipe, revision cache and profile key come with
+// the frame ring arguments.
+namespace {
+std::vector<std::string> harnessArgs() {
+  return {"--ograf-harness", "--control-pipe", "\\\\.\\pipe\\CoreVideoPro.ograf.4242.3.7", "--ograf-cache",
+          "C:\\cache\\ograf", "--profile-key", "ograf-program-1", "--width", "1920", "--height", "1080",
+          "--core-pid", "4242", "--ordinal", "3", "--generation", "7", "--adapter-luid", "1:78530"};
+}
+}  // namespace
+
+TEST(HostOptions, OgrafHarnessNeedsPipeCacheProfileAndRing) {
+  browserhost::HostOptions options;
+  std::string error;
+  ASSERT_TRUE(browserhost::parseHostOptions(harnessArgs(), options, error)) << error;
+  EXPECT_TRUE(options.ografHarness);
+  EXPECT_EQ(options.url, std::string(browserhost::kOgrafHarnessUrl));
+  EXPECT_EQ(options.controlPipe, "\\\\.\\pipe\\CoreVideoPro.ograf.4242.3.7");
+  EXPECT_EQ(options.ografCache, "C:\\cache\\ograf");
+  EXPECT_EQ(options.profileKey, "ograf-program-1");
+  EXPECT_TRUE(options.clocked);
+  for (const char* drop : {"--control-pipe", "--ograf-cache", "--profile-key", "--core-pid"}) {
+    auto args = harnessArgs();
+    for (size_t i = 0; i < args.size(); ++i) {
+      if (args[i] == drop) {
+        args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
+        break;
+      }
+    }
+    browserhost::HostOptions missing;
+    EXPECT_FALSE(browserhost::parseHostOptions(args, missing, error)) << drop;
+    EXPECT_NE(error.find(drop), std::string::npos) << error;
+  }
+  // The three harness arguments mean nothing without --ograf-harness.
+  auto plain = clockedArgs();
+  plain.push_back("--profile-key");
+  plain.push_back("x");
+  EXPECT_FALSE(browserhost::parseHostOptions(plain, options, error));
+  EXPECT_NE(error.find("--ograf-harness"), std::string::npos) << error;
+  // A profile key is a folder name: no separators or dots.
+  auto badKey = harnessArgs();
+  badKey[6] = "..\\x";
+  EXPECT_FALSE(browserhost::parseHostOptions(badKey, options, error));
+}
+
+TEST(HostOptions, OgrafHarnessRefusesUrl) {
+  auto args = harnessArgs();
+  args.push_back("--url");
+  args.push_back("https://example.com/");
+  browserhost::HostOptions options;
+  std::string error;
+  EXPECT_FALSE(browserhost::parseHostOptions(args, options, error));
+  EXPECT_NE(error.find("--url"), std::string::npos) << error;
+}
