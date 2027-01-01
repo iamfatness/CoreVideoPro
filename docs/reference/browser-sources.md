@@ -6,6 +6,13 @@
 
 _Moved from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+> **OGraf targets (OGraf lane 2, #1571):** the same host, ring, supervision and wedge rules also run the 4
+> Program + 4 Preview OGraf targets ([ograf.md](ograf.md)). A target is launched in harness mode
+> (`--ograf-harness --control-pipe --ograf-cache --profile-key ograf-<target>`, no `--url`): its profile
+> folder is keyed by the target, not by an origin (every target shares one origin, which the 8-slot origin
+> cap would otherwise limit). Its frames are keyed `ograf:<target>`; it is never a capture device and never
+> in `browserSources[]`. Exit 10 = the OGraf control pipe was lost; restarted with the normal backoff.
+
 `docs/capture-sources-spec.md` §4 status block has the full shape. The short version:
 
 - **One `corevideo-browser-host.exe` per source** (`native/browser-host/`, the
