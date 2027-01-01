@@ -2137,7 +2137,8 @@ rpc::Json MediaCore::ografCommand(const std::string& type, const rpc::Json& payl
   };
   const auto data = [&](const char* key) { const auto* value = payload.get(key); return value ? *value : rpc::Json(); };
   const bool skip = payload.get("skipAnimation") && payload.get("skipAnimation")->asBool();
-  // Not `type == "..."`: these are requests (kCoreRequestTypes), not applyCommand branches (ContractParity).
+  // A lambda, not a string compare on the type: these are requests (kCoreRequestTypes), not
+  // applyCommand branches, and ContractParity reads every such compare in this file as a branch.
   const auto is = [&type](std::string_view name) { return type == name; };
   ograf::CommandResult result;
   if (is("ograf-source-add")) result = ograf_->addSource(payload.getString("path"));
