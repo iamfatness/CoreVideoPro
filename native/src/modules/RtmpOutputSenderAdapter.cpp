@@ -19,6 +19,7 @@
 #include "modules/EncoderPolicy.h"
 #include "modules/StreamStartAdmission.h"
 #include "modules/OutputDestinationSupervisorPolicy.h"
+#include "modules/HlsUploadRelay.h"
 #include "modules/BitstreamQueueOverflow.h"
 #include "modules/FfmpegSenderDiagnostics.h"
 #include "modules/FfmpegChildRetirement.h"
@@ -753,6 +754,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // SRT, holds the connection for the receiver. Failure, recovery and
       // restart stops stay hard (500 ms grace) so a wedged child is freed fast.
       stopFfmpegProcess(StopKind::Graceful);
+      hlsRelay_.reset();  // #1329: nothing uploads once FFmpeg has gone
       videoFramePacer_.reset();
       programCadence_.reset();
       // THE ONE UNFLOORED ROUTE, AND THE INVARIANT IT RESTS ON (round 2, item 4).
@@ -1001,6 +1003,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Audio follows the 20 ms output-worker cadence. Video does not: pace it to
     // the configured stream fps so a 50 Hz worker cannot overfill FFmpeg's raw
     // 4K input pipe (the 2026-07-14 live freeze reproduced at 42 frames/0.84 s).
+    // #1329: the upload relay refused the origin's certificate. FFmpeg never
+    // learns (it ignores upload errors), so the destination fails here.
+    if (hlsRelay_ && hlsRelay_->tlsFailure() != HlsTlsFailure::None) {
+      return failRefusedHlsCertificate(frame, elapsedMs);
+    }
     activeStage_.store("audio-enqueue", std::memory_order_relaxed);
     writeAudioToFfmpeg();
     writeSilentStreamAudio();
@@ -1204,6 +1211,31 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (!in) return {};
     if (size > bytes) in.seekg(static_cast<std::streamoff>(size - bytes), std::ios::beg);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+
+  // #1329: the relay refused the origin's certificate before any upload left
+  // the machine. Fail the destination on the ordinary ladder (retryable: a
+  // renewed certificate can come back), with the plain sentence.
+  OutputSenderSession failRefusedHlsCertificate(const ProgramFrame* frame, double elapsedMs) {
+    const auto failure = hlsRelay_->tlsFailure();
+    sender_.status = "failed";
+    sender_.destinationHealth = "failed";
+    ++sender_.retryCount;
+    sender_.lastResultCode = kHlsTlsVerificationFailedCode;
+    std::string sentence = hlsTlsFailureSentence(failure);
+    // The Windows store includes any company authority installed on this PC,
+    // so the Mac's last sentence is not true here.
+    const std::string macOnly = " A private or company certificate authority is not supported.";
+    if (const auto at = sentence.find(macOnly); at != std::string::npos) sentence.erase(at, macOnly.size());
+    sender_.warning = sentence;
+    sender_.lastError = sentence;
+    restartFloor_.noteFailure(static_cast<std::int64_t>(elapsedMs));
+    backoffProofWritten_ = false;
+    stopFfmpegProcess();
+    sender_.stoppedAtMs = elapsedMs;
+    hlsRelay_.reset();
+    appendSendProof(frame, sender_.lastResultCode);
+    return snapshot();
   }
 
   // Every clear of the floor (operator stop/start, recover, settings apply, an
@@ -1750,7 +1782,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     config.rateControl = configuredRateControl_;
     config.h264Profile = compatibility.videoCodec == "h264" ? configuredH264Profile_ : "auto";
     config.bFrames = configuredBFrames_;
-    config.endpoint = configuredEndpoint_;
+    // #1329: on Windows an https HLS destination uploads through the core's
+    // certificate-checking relay; FFmpeg is given its loopback URL.
+    config.endpoint = hlsRelay_ ? hlsRelay_->localUrl() : configuredEndpoint_;
     // The bundled ffmpeg's static OpenSSL has no default trust store, so an
     // rtmps:// stream would accept any certificate. macOS ships its roots here.
     config.tlsCaFile = systemTlsCaBundle();
@@ -1911,6 +1945,25 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       muxerForwards = hlsMuxerForwardsTls_;
     }
 #endif
+#if defined(_WIN32)
+    // #1329: Windows' FFmpeg cannot be asked to check an HLS origin's
+    // certificate, so the core relays the uploads and WinHTTP checks it against
+    // the Windows certificate store. A new relay per start (the previous FFmpeg
+    // is gone by now); no relay means the start is refused, never unverified.
+    hlsRelay_.reset();
+    hlsRelayStartError_.clear();
+    if (configuredEndpoint_.rfind("https://", 0) == 0) {
+      hlsRelay_ = startHlsUploadRelay(configuredEndpoint_, hlsRelayStartError_);
+      if (hlsRelay_) {
+        hlsTlsVerification_ = HlsTlsVerification::Verified;
+        ::corevideo::core::nativeLogf("[hls-relay] uploads relayed through 127.0.0.1 with certificate checks\n");
+      } else {
+        hlsTlsVerification_ = HlsTlsVerification::Unverified;
+        if (hlsRelayStartError_.empty()) hlsRelayStartError_ = "The HLS upload relay did not start.";
+      }
+      return;
+    }
+#endif
     hlsTlsVerification_ = hlsTlsVerification(configuredEndpoint_, bundle, muxerForwards);
     // Published only once ffmpeg launched with these arguments (both launch
     // sites call publishHlsTlsVerification), never for a refused start.
@@ -1927,6 +1980,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.encodePath.reset();
     resolveHlsTlsVerification();
     startRefusedInadmissible_ = false;
+    if (!hlsRelayStartError_.empty()) {
+      // #1329: an https HLS upload without the relay would be unverified. Loud.
+      sender_.status = "failed";
+      sender_.destinationHealth = "failed";
+      sender_.lastResultCode = "hls-relay-unavailable";
+      sender_.warning = "The HLS stream did not start: its server certificate cannot be checked. " + hlsRelayStartError_;
+      sender_.lastError = sender_.warning;
+      ::corevideo::core::nativeLogf("[hls-relay] start refused: %s\n", hlsRelayStartError_.c_str());
+      return false;
+    }
     // #759: a new FFmpeg has not opened its output yet.
     transportOpen_.store(false, std::memory_order_relaxed);
     transportOpenCheckedAtMs_ = -1;
@@ -4251,6 +4314,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // #759: FFmpeg reported its output open this run (deliveringLive).
   std::atomic<bool> transportOpen_{false};
   double transportOpenCheckedAtMs_ = -1;  // sync thread only
+  // #1329: Windows https HLS uploads go through this certificate-checking relay.
+  std::unique_ptr<HlsUploadRelay> hlsRelay_;
+  std::string hlsRelayStartError_;
   // #1316: the sentence published once the floor's ladder is spent; cleared with it.
   std::string retriesExhaustedSentence_;
   // One send-proof line per served backoff WINDOW, not one per program frame.
