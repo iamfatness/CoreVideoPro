@@ -3212,6 +3212,7 @@ contracts::OutputLifecycle CoreStateCapture::evaluateSenderLifecycle(
   observation.lastProgressMs = evidence.lastProgressMs;
   observation.nowMs = nowMs;
   observation.hasError = !sender.lastError.empty();
+  observation.transportOpen = sender.transportOpen;
   const auto decision = core::SenderLifecyclePolicy::evaluate(observation);
   contracts::OutputLifecycle lifecycle;
   lifecycle.sessionId = key.empty() ? std::string("output-sender") : key;
@@ -3333,6 +3334,8 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
     } else {
       senderJson.emplace("encodePath", rpc::Json(nullptr));
     }
+    // #759: omitted for adapters that cannot say (NDI).
+    if (sender.transportOpen) senderJson.emplace("transportOpen", *sender.transportOpen);
     if (!sender.tlsVerification.empty()) {
       senderJson.emplace("tlsVerification", sender.tlsVerification);
     }

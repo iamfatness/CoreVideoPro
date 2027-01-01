@@ -221,6 +221,7 @@ add_library(corevideo_native
   src/modules/ProgramFramePreview.cpp
   src/modules/RealZoomCaptureSource.cpp
   src/modules/RtmpOutputSenderAdapter.cpp
+  src/modules/HlsUploadRelay.cpp
   src/modules/SrtIngestCaptureAdapter.cpp
   src/modules/SrtOutputSenderAdapter.cpp
   src/modules/StillMediaFrameCache.cpp
@@ -1333,6 +1334,7 @@ if(BUILD_TESTING)
     tests/IsoEncoderAdmissionTest.cpp
     tests/RtmpFfmpegArgsTest.cpp
     tests/HlsTlsPolicyTest.cpp
+    tests/HlsUploadRelayTest.cpp
     tests/ProgramAacEncoderTest.cpp
     tests/ProgramStreamClockTest.cpp
     tests/StreamAudioAlignmentPolicyTest.cpp

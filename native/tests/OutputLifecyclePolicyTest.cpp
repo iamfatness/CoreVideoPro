@@ -155,6 +155,27 @@ TEST(SenderLifecyclePolicy, ASendingDestinationIsProducingOnlyWhileFramesKeepLan
   EXPECT_EQ(stalled.health, "degraded");
 }
 
+// #759: frames accepted into FFmpeg's input pipe while FFmpeg is still
+// connecting are not production. The owner's 2026-12-31 RTMP start read Live
+// for the 0.4 s between its first accepted frame and YouTube's refusal.
+TEST(SenderLifecyclePolicy, AcceptedFramesOnATransportNotYetOpenAreStillPreparing) {
+  auto connecting = liveSender(10'000, 9'900);
+  connecting.status = "starting";
+  connecting.transportOpen = false;
+  EXPECT_EQ(SenderLifecyclePolicy::evaluate(connecting).state, "preparing");
+  auto open = connecting;
+  open.status = "live";
+  open.transportOpen = true;
+  EXPECT_EQ(SenderLifecyclePolicy::evaluate(open).state, "producing");
+  // An adapter that cannot say (NDI) keeps the progress rule.
+  auto unknown = liveSender(10'000, 9'900);
+  EXPECT_FALSE(unknown.transportOpen.has_value());
+  EXPECT_EQ(SenderLifecyclePolicy::evaluate(unknown).state, "producing");
+  // Failure still outranks it.
+  connecting.status = "failed";
+  EXPECT_EQ(SenderLifecyclePolicy::evaluate(connecting).state, "failed");
+}
+
 TEST(SenderLifecyclePolicy, AFailedSenderIsTerminalAndNeverFinalized) {
   auto observation = liveSender(10'000, 9'900);
   observation.status = "failed";

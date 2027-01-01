@@ -4,6 +4,7 @@
 #include "modules/OutputFfmpegProcess.h"
 #include "modules/ProgramAacEncoder.h"
 #include "modules/GpuVideoEncoder.h"
+#include "modules/HlsTlsPolicy.h"
 #include "modules/Interfaces.h"
 #include "modules/IsolatedOutputSender.h"
 #include "modules/MediaFoundationGpuVideoEncoder.h"
@@ -346,6 +347,117 @@ TEST(MediaFoundationGpuVideoEncoder, RequestIdrProducesAnotherDecodableH264Frame
 }
 TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureHevcRoundTripMuxesWithoutBFrames) { runRoundTrip("hevc", "hevc", true); }
 TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureAv1RoundTrip) { runRoundTrip("av1", "obu", true); }
+
+// #565: how big are GPU-direct access units at the stream's real size and rate,
+// for a still picture and for one that changes every frame? The near-empty AV1
+// units (~54 bytes) were measured on the fake engine's near-static gradient;
+// H.264 gets padded to its CBR rate by H264CbrFiller and AV1 gets no filler. A
+// still picture SHOULD cost almost nothing; a changing one must not.
+struct PayloadMeasure {
+  int chunks = 0;
+  int keyframes = 0;
+  double meanInterBytes = 0;
+};
+
+static corevideo::modules::VideoFrame makeNoiseSourceFrame(int64_t frameNumber, uint32_t seed) {
+  corevideo::modules::VideoFrame frame;
+  constexpr int kW = 480, kH = 270;
+  frame.participantId = "test";
+  frame.width = frame.pixelWidth = kW;
+  frame.height = frame.pixelHeight = kH;
+  frame.naturalWidth = kW;
+  frame.naturalHeight = kH;
+  frame.pixelStride = kW * 4;
+  frame.timestampMs = frameNumber * 16;
+  frame.frameId = frameNumber;
+  auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kW) * kH * 4, 0xFF);
+  uint32_t x = seed * 2654435761u + 1u;
+  for (size_t i = 0; i < pixels->size(); i += 4) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    (*pixels)[i + 0] = static_cast<uint8_t>(x);
+    (*pixels)[i + 1] = static_cast<uint8_t>(x >> 8);
+    (*pixels)[i + 2] = static_cast<uint8_t>(x >> 16);
+  }
+  frame.pixels = std::move(pixels);
+  return frame;
+}
+
+static std::optional<PayloadMeasure> measurePayload(const char* codec, bool changing) {
+  auto encoder = corevideo::modules::createMediaFoundationGpuVideoEncoder();
+  if (!encoder) return std::nullopt;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  if (!compositor) return std::nullopt;
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = plan.renderPlanId = "payload-measure";
+  plan.width = 1920;
+  plan.height = 1080;
+  plan.fps = 60;
+  plan.skipCpuReadback = true;
+  plan.fullProgramReadback = true;
+  corevideo::modules::CompositorRenderPlanLayer layer;
+  layer.layerId = "route:test";
+  layer.kind = "participant-video";
+  layer.participantId = "test";
+  layer.sourceId = "zoom:test";
+  layer.rect = {0.f, 0.f, 1.f, 1.f};
+  layer.borderStyle = "none";
+  plan.layers.push_back(layer);
+  const auto start = std::chrono::steady_clock::now();
+  auto source = [&](int64_t i) {
+    return changing ? makeNoiseSourceFrame(start.time_since_epoch().count() + i, static_cast<uint32_t>(i + 1))
+                    : makeNoiseSourceFrame(start.time_since_epoch().count() + i, 7u);
+  };
+  (void)compositor->render(plan, {source(0)});
+  std::mutex mutex;
+  PayloadMeasure m;
+  double interBytes = 0;
+  int inter = 0;
+  auto sink = [&](const corevideo::modules::GpuEncodedChunk& chunk) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++m.chunks;
+    if (chunk.keyframe) ++m.keyframes;
+    else { interBytes += static_cast<double>(chunk.size); ++inter; }
+  };
+  corevideo::modules::GpuVideoEncoderConfig config{1920, 1080, 60, 6000, 2.0, "cbr", "high"};
+  config.codec = codec;
+  if (!encoder->start(config, sink)) return std::nullopt;
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  for (int64_t i = 1; i <= 180; ++i) {
+    const auto frame = compositor->render(plan, {source(i)});
+    corevideo::modules::GpuVideoEncoderFrame f;
+    f.publishedFrameNumber = frame.encoderSharedTexture.publishedFrameNumber;
+    f.sharedHandleHex = frame.encoderSharedTexture.sharedHandleHex;
+    f.width = frame.encoderSharedTexture.width;
+    f.height = frame.encoderSharedTexture.height;
+    f.frameNumber = frame.frameNumber;
+    (void)encoder->submit(f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  encoder->stop();
+  std::lock_guard<std::mutex> lock(mutex);
+  m.meanInterBytes = inter ? interBytes / inter : 0;
+  return m;
+}
+
+TEST(MediaFoundationGpuVideoEncoder, Av1PayloadFollowsThePictureAt1080p60) {
+  const double budget = 6'000'000.0 / 8.0 / 60.0;  // bytes per frame at the configured rate
+  for (const char* codec : {"hevc", "av1"}) {
+    const auto still = measurePayload(codec, false);
+    const auto moving = measurePayload(codec, true);
+    if (!still || !moving) {
+      std::fprintf(stderr, "MISSING_EVIDENCE: %s hardware encoder unavailable; payload not measured\n", codec);
+      continue;
+    }
+    std::fprintf(stderr,
+                 "[payload-measure] codec=%s still: chunks=%d mean-inter=%.0f B | moving: chunks=%d mean-inter=%.0f B"
+                 " (budget %.0f B/frame)\n",
+                 codec, still->chunks, still->meanInterBytes, moving->chunks, moving->meanInterBytes, budget);
+    EXPECT_GE(moving->chunks, 150) << codec;
+    EXPECT_GE(moving->meanInterBytes, 0.5 * budget)
+        << codec << ": a picture that changes every frame was encoded near-empty (#565)";
+  }
+}
 
 TEST(MediaFoundationGpuVideoEncoder, HevcRepeatedStartStopWithoutProducerIsBounded) {
   MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
@@ -1190,6 +1302,96 @@ TEST(StreamStop, RtmpAndHlsMuxTheBoundedTransportCleanly) {
     EXPECT_EQ(pictures, stop->videoUnitsWritten) << tag << ": sent and segmented pictures differ";
   }
   fs::remove_all(work, missing);
+}
+
+// #1329 on the real HLS sender: an https destination whose origin cannot pass
+// WinHTTP's certificate check fails loudly with the certificate sentence, says
+// its uploads were checked ("verified"), and nothing reaches the origin in the
+// clear. The origin answers TLS with plain HTTP, so no certificate is accepted.
+TEST(StreamStop, AnHttpsHlsOriginThatFailsTheCertificateCheckGetsNoUpload) {
+  namespace fs = std::filesystem;
+  const fs::path ffmpegDir = streamTestFfmpegDir();
+  ASSERT_FALSE(ffmpegDir.empty()) << "no ffmpeg.exe + ffprobe.exe: the HLS relay proof cannot run";
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor != nullptr);
+  WSADATA wsa{};
+  ASSERT_EQ(::WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+  const SOCKET listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int length = sizeof(address);
+  ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+  ASSERT_EQ(::listen(listener, 8), 0);
+  ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length), 0);
+  std::atomic<int> connections{0}, cleartext{0};
+  std::thread originThread([&] {
+    for (;;) {
+      const SOCKET client = ::accept(listener, nullptr, nullptr);
+      if (client == INVALID_SOCKET) return;
+      ++connections;
+      DWORD timeoutMs = 5000;
+      ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+      char buffer[4096];
+      const int got = ::recv(client, buffer, sizeof(buffer), 0);
+      if (got > 0) {
+        const std::string text(buffer, static_cast<size_t>(got));
+        if (text.find("PUT ") != std::string::npos || text.find("#EXTM3U") != std::string::npos) ++cleartext;
+      }
+      const char* answer = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      ::send(client, answer, static_cast<int>(std::strlen(answer)), 0);
+      ::closesocket(client);
+    }
+  });
+
+  const auto plan = twoToneProgram(1280, 720);
+  const std::vector<uint8_t> programPixels(1280u * 720u * 4u, 0x40);
+  auto sender = corevideo::modules::createHlsOutputSender();
+  ASSERT_NE(sender, nullptr);
+  corevideo::modules::OutputDestinationSettings settings;
+  settings.id = "hls";
+  settings.label = "HLS";
+  settings.protocol = "hls";
+  settings.url = "https://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/live/playlist.m3u8";
+  settings.ffmpegBinDirectory = ffmpegDir.string();
+  settings.videoCodec = "h264";
+  settings.width = plan.width;
+  settings.height = plan.height;
+  settings.fps = 60;
+  corevideo::modules::OutputSender record;
+  bool sawVerified = false;
+  double elapsedMs = 0;
+  auto next = std::chrono::steady_clock::now();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 60 * 20; ++i) {
+    const int64_t sourceFrame = start.time_since_epoch().count() + i;
+    auto frame = compositor->render(plan, {grayFrame("left", sourceFrame, 48), grayFrame("right", sourceFrame, 200)});
+    frame.programFullBgra.width = plan.width;
+    frame.programFullBgra.height = plan.height;
+    frame.programFullBgra.bgra = programPixels;
+    const auto session = sender->sync({"hls"}, &frame, elapsedMs, {settings}, nullptr, 0, 0);
+    if (!session.senders.empty()) {
+      record = session.senders.front();
+      sawVerified = sawVerified || record.tlsVerification == "verified";
+      if (record.lastResultCode == corevideo::modules::kHlsTlsVerificationFailedCode) break;
+    }
+    elapsedMs += 1000.0 / 60.0;
+    next += std::chrono::microseconds(16667);
+    std::this_thread::sleep_until(next);
+  }
+  (void)sender->sync({}, nullptr, elapsedMs);
+  sender.reset();
+  ::closesocket(listener);
+  originThread.join();
+  ::WSACleanup();
+  EXPECT_EQ(record.lastResultCode, corevideo::modules::kHlsTlsVerificationFailedCode) << record.lastError;
+  EXPECT_EQ(record.status, "failed");
+  EXPECT_EQ(record.lastError.rfind("The HLS server's certificate could not be verified, so nothing was uploaded.", 0),
+            0u) << record.lastError;
+  EXPECT_EQ(record.lastError.find("company certificate authority"), std::string::npos) << record.lastError;
+  EXPECT_TRUE(sawVerified) << "the sender never said its uploads are certificate-checked";
+  EXPECT_GE(connections.load(), 1) << "nothing ever tried the origin";
+  EXPECT_EQ(cleartext.load(), 0) << "a playlist or segment reached a refused origin";
 }
 
 // #1715 re-review: on the raw path (FFmpeg encodes), a silent stream's silence is

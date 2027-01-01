@@ -191,6 +191,16 @@ struct DestinationObservation {
   return code == "ffmpeg-retry-backoff";
 }
 
+// #1316: the adapter's own bounded ladder (TransportRestartFloor) ran out: it
+// failed kMaxConsecutiveFailures runs in a row and has stopped re-opening. The
+// supervisor gives up with the adapter's sentence rather than restarting a
+// destination its own restart authority has already given up on.
+inline constexpr const char* kAdapterRetriesExhaustedCode = "ffmpeg-retries-exhausted";
+
+[[nodiscard]] inline bool isAdapterGaveUpResultCode(const std::string& code) {
+  return code == kAdapterRetriesExhaustedCode;
+}
+
 enum class SupervisorAction {
   None,
   Restart,  // bump the generation and re-open this destination NOW
@@ -281,6 +291,7 @@ class OutputDestinationSupervisorPolicy {
     gaveUp_ = false;
     gaveUpAnnounced_ = false;
     terminalReason_.clear();
+    adapterGaveUpReason_.clear();
     nextAttemptAtMs_ = 0;
     onGenerationStarted(nowMs);
   }
@@ -349,6 +360,19 @@ class OutputDestinationSupervisorPolicy {
         gaveUpAnnounced_ = true;
         decision.action = SupervisorAction::GiveUp;
       }
+      return decision;
+    }
+
+    if (o.observed && isAdapterGaveUpResultCode(o.lastResultCode)) {
+      // #1316: the adapter's own ladder is spent. Its sentence already says why
+      // and how many times; restarting it here would start a second ladder.
+      gaveUp_ = true;
+      gaveUpAnnounced_ = true;
+      faultPending_ = false;
+      adapterGaveUpReason_ = o.lastError.empty() ? o.lastResultCode : o.lastError;
+      decision.failureClass = DestinationFailureClass::Retryable;
+      decision.action = SupervisorAction::GiveUp;
+      decision.reason = giveUpReason();
       return decision;
     }
 
@@ -461,6 +485,7 @@ class OutputDestinationSupervisorPolicy {
       return "Destination configuration was rejected and will be rejected again: " + terminalReason_ +
              ". Fix it and re-arm the destination.";
     }
+    if (!adapterGaveUpReason_.empty()) return adapterGaveUpReason_;
     return "Destination failed " + std::to_string(kMaxConsecutiveFailures) +
            " times in a row and will not be restarted again: " + pendingReason_ +
            " Re-arm the destination to try again.";
@@ -500,6 +525,7 @@ class OutputDestinationSupervisorPolicy {
   std::int64_t standoffSinceMs_ = -1;
   std::string pendingReason_;
   std::string terminalReason_;
+  std::string adapterGaveUpReason_;  // #1316: the adapter's own give-up sentence
 };
 
 // ---------------------------------------------------------------------------
@@ -573,6 +599,19 @@ class TransportRestartFloor {
   }
 
   [[nodiscard]] int consecutiveFailures() const { return failures_; }
+
+  // #1316: the house ladder's give-up, held by the authority that actually does
+  // the re-opening. Until 2027-01 this floor retried at the top rung FOREVER
+  // ("give-up belongs to the supervisor"), and the supervisor never gave up
+  // either: it stands off while the adapter serves its own backoff, and the few
+  // units every doomed run accepted into FFmpeg's pipe ended each stand-off. The
+  // owner's show of 2026-12-31 retried a refused YouTube connect every 10-60 s
+  // for 15 minutes. Five consecutive failed runs (none of them a 30 s healthy
+  // run) is the same budget the supervisor and every other house ladder spends.
+  // Cleared only by clear(): an operator action or a settings apply.
+  [[nodiscard]] bool exhausted() const {
+    return failures_ >= OutputDestinationSupervisorPolicy::kMaxConsecutiveFailures;
+  }
 
  private:
   int failures_ = 0;

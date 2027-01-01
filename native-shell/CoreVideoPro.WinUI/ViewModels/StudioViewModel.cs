@@ -1891,13 +1891,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         new() { Value = "3840x2160", Label = "3840x2160 (4K)" }
     ];
 
-    public IReadOnlyList<RouteSelectOption> OutputFpsOptions { get; } =
-    [
-        new() { Value = "24", Label = "24 fps" },
-        new() { Value = "30", Label = "30 fps" },
-        new() { Value = "50", Label = "50 fps" },
-        new() { Value = "60", Label = "60 fps" }
-    ];
+    public IReadOnlyList<RouteSelectOption> OutputFpsOptions => OutputFrameRates.Choices;
+
+    private static int NormalizeOutputFps(int fps) => OutputFrameRates.Normalize(fps);
+
+    private static string? NormalizeOutputFps(string? fps) => OutputFrameRates.Normalize(fps);
 
     public IReadOnlyList<RouteSelectOption> VideoCodecOptions { get; } =
     [
@@ -10214,7 +10212,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var parts = normalizedResolution.Split('x', StringSplitOptions.RemoveEmptyEntries);
         var width = parts.Length == 2 && int.TryParse(parts[0], out var parsedWidth) ? parsedWidth : 1920;
         var height = parts.Length == 2 && int.TryParse(parts[1], out var parsedHeight) ? parsedHeight : 1080;
-        var fps = Math.Clamp(ParsePositiveInt(fpsText) ?? 60, 1, 240);
+        var fps = NormalizeOutputFps(Math.Clamp(ParsePositiveInt(fpsText) ?? 60, 1, 240));
         var tier = height >= 2160 ? "4k" : $"{height}p";
         var profileId = $"{scope}-{tier}{fps}";
 
@@ -12641,7 +12639,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         StreamSrtKeyLength = preferences.StreamSrtKeyLength ?? StreamSrtKeyLength;
         StreamSrtPassphrase = preferences.StreamSrtPassphrase ?? StreamSrtPassphrase;
         ApplyGpuTierDefaults(preferences);
-        CanvasFps = preferences.CanvasFps ?? CanvasFps;
+        CanvasFps = NormalizeOutputFps(preferences.CanvasFps) ?? CanvasFps;
         ProgramBufferFrames = preferences.ProgramBufferFrames;
         _localAudioSourceEnabled = preferences.LocalAudioSourceEnabled;
         _selectedLocalAudioCaptureDeviceId = preferences.SelectedLocalAudioCaptureDeviceId ?? SelectedLocalAudioCaptureDeviceId;
@@ -12649,7 +12647,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _selectedAudioMonitorDeviceId = preferences.SelectedAudioMonitorDeviceId ?? SelectedAudioMonitorDeviceId;
         _audioMonitorVolume = NormalizeAudioMonitorVolume(preferences.AudioMonitorVolume);
         StreamRenderResolution = preferences.StreamRenderResolution ?? StreamRenderResolution;
-        StreamRenderFps = preferences.StreamRenderFps ?? StreamRenderFps;
+        StreamRenderFps = NormalizeOutputFps(preferences.StreamRenderFps) ?? StreamRenderFps;
         StreamVideoCodec = preferences.StreamVideoCodec ?? StreamVideoCodec;
         StreamTargetBitrateMbps = preferences.StreamTargetBitrateMbps > 0
             ? NormalizeStreamTargetBitrateMbps(preferences.StreamTargetBitrateMbps)
@@ -12667,7 +12665,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         StreamAllowEnhancedRtmp = preferences.StreamAllowEnhancedRtmp;
         StreamPlatformProfileId = StreamingProfileCatalog.Find(preferences.StreamPlatformProfileId).Id;
         RecordingRenderResolution = preferences.RecordingRenderResolution ?? RecordingRenderResolution;
-        RecordingRenderFps = preferences.RecordingRenderFps ?? RecordingRenderFps;
+        RecordingRenderFps = NormalizeOutputFps(preferences.RecordingRenderFps) ?? RecordingRenderFps;
         RecordingVideoCodec = preferences.RecordingVideoCodec ?? RecordingVideoCodec;
         RecordingTargetBitrateMbps = preferences.RecordingTargetBitrateMbps > 0
             ? NormalizeOutputTargetBitrateMbps(preferences.RecordingTargetBitrateMbps)

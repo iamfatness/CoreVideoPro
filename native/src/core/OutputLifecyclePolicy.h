@@ -140,6 +140,9 @@ struct SenderObservation {
   // first tick. Treating it as current state would report every live stream as
   // failed. Failure is `status`/`destinationHealth`; this only supplies context.
   bool hasError = false;
+  // #759: the adapter's transportOpen. false = its transport is still
+  // connecting, so accepted frames are not production yet.
+  std::optional<bool> transportOpen;
 };
 
 class SenderLifecyclePolicy {
@@ -157,6 +160,9 @@ class SenderLifecyclePolicy {
     if (!o.desiredActive || o.status == "idle" || o.status.empty()) {
       return OutputLifecyclePolicy::idle();
     }
+    // #759: input accepted by a sender whose transport has not opened is a
+    // destination still connecting (or about to be refused), never `producing`.
+    if (o.transportOpen.has_value() && !*o.transportOpen) return {"preparing", "unknown"};
     ActiveOutputObservation active;
     active.startApplied = true;  // the adapter exists and has been synced
     active.everProgressed = o.everProduced;
