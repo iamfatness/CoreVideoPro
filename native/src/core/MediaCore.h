@@ -1,4 +1,7 @@
 #pragma once
+#include "ograf/OgrafAdapterHost.h"
+#include "ograf/OgrafCatalog.h"
+#include "ograf/OgrafController.h"
 #include "core/ProgramBlackout.h"
 #include "core/ColourSample.h"
 #include "core/ResourceEventStaging.h"
@@ -234,6 +237,16 @@ class MediaCore {
   [[nodiscard]] rpc::Json removeBrowserSource(const std::string& browserId, std::string& error);
   [[nodiscard]] rpc::Json reloadBrowserSource(const std::string& browserId, std::string& error);
   [[nodiscard]] rpc::Json browserSourcesState() const;
+  // OGraf lane 2 Task 7: the ograf-* requests (ograf-source-add/remove, ograf-load,
+  // ograf-play/stop/update/custom, ograf-dispose/clear). Each replies at once with
+  // {ok, statusCode, statusMessage, instanceId?, pairedInstanceId?, actionSeq?};
+  // the graphic's outcome follows as an ograf-action-result event and in the
+  // snapshot's ograf node (recentActions).
+  [[nodiscard]] rpc::Json ografCommand(const std::string& type, const rpc::Json& payload);
+  [[nodiscard]] rpc::Json ografState() const;
+  // ograf-action-result events (own lock, never coreMutex): JsonRpcServer's resource pump.
+  [[nodiscard]] std::vector<rpc::Json> drainOgrafEvents();
+  [[nodiscard]] ograf::OgrafController* ografForTest() { return ograf_.get(); }
   [[nodiscard]] rpc::Json joinZoom(const rpc::Json& payload, const std::function<bool()>& cancelled = {});
   // True when a real Zoom engine subprocess is configured. Lock-free (the
   // runtime pointer and its executable path are fixed at construction). The
@@ -1603,6 +1616,20 @@ class MediaCore {
   std::unique_ptr<modules::BrowserSourceHostAdapter> browserSources_ =
       modules::createBrowserSourceHostAdapter();
   uint64_t browserProgramSlot_ = 0;  // render thread (under coreMutex)
+  // OGraf lane 2 (Tasks 5-7): declared after browserSources_, so destroyed first.
+  // The controller's lock order is coreMutex -> controller -> adapter; nothing
+  // takes coreMutex while holding the controller's lock.
+  void initOgraf();
+  void ensureOgrafTicker();
+  void appendOgrafLayers(modules::CompositorRenderPlan& plan, const std::vector<modules::VideoFrame>& videoFrames,
+                         const char* kind) const;
+  std::shared_ptr<ograf::OgrafCatalog> ografCatalog_;
+  std::unique_ptr<ograf::OgrafAdapterHost> ografHost_;
+  std::unique_ptr<ograf::OgrafController> ograf_;
+  std::thread ografTicker_;
+  std::atomic<bool> ografStop_{false};
+  std::mutex ografEventsMutex_;
+  std::vector<rpc::Json> ografEvents_;
   // Persistent decoded still-image frames for media routes (logos/bugs), keyed
   // "media:<assetId>". Decode runs on the cache's own worker thread; the render
   // gather only does cheap shared_ptr copies (see StillMediaFrameCache.h).

@@ -1,3 +1,4 @@
+#include "ograf/OgrafLayers.h"
 #include "core/BrowserSourceState.h"
 #include "core/BoundedAsyncLog.h"
 #include "modules/RecordingQueuePolicy.h"
@@ -482,6 +483,7 @@ MediaCore::MediaCore(modules::ModuleSet modules)
   // Windows: browser frames are GPU textures opened and copied on the
   // compositor's own device (OGraf lane 1 Task 5). Null elsewhere.
   if (modules_.compositor) browserSources_->setRenderTarget(modules_.compositor->programVideoConsumer());
+  initOgraf();
   if (modules_.cpuSourcePreparation)
     stillMediaCache_ = std::make_unique<modules::StillMediaFrameCache>(modules::createPlatformStillImageDecoder(),
         modules::StillMediaFrameCache::kDefaultCacheBudgetBytes, modules_.cpuSourcePreparation);
@@ -528,6 +530,9 @@ size_t MediaCore::audioMeterWorkerAllocationsForTest() const { return audioMeter
 size_t MediaCore::audioMeterOwnedStripMetersForTest() const { return audioMeterBoard_->ownedStripMeters(); }
 
 MediaCore::~MediaCore() {
+  ografStop_ = true;
+  if (ografTicker_.joinable()) ografTicker_.join();
+  if (browserSources_) browserSources_->setOgrafTargetEvents({});
   // TEARDOWN BARRIER, not a courtesy. modules_ is declared BEFORE virtualCamera_,
   // so the publisher is destroyed FIRST while the compositor's tap thread is
   // still alive — a captured raw pointer would dangle. Clearing the sink blocks
@@ -2044,6 +2049,135 @@ void MediaCore::setOutputProfile(const rpc::Json& command) {
   // #1670: a clip on the software (FFmpeg) path decodes at its own size capped
   // at the canvas; the next open of a clip uses the new canvas.
   if (mediaTransports_) mediaTransports_->setDecodeCanvas(outputWidth_, outputHeight_);
+  // OGraf targets render at the Program canvas size: a change restarts them and
+  // their instances recover at their step (OgrafController::onCanvasSize).
+  if (ograf_) ograf_->onCanvasSize(outputWidth_, outputHeight_, static_cast<double>(outputFps_));
+}
+
+void MediaCore::initOgraf() {
+  ografCatalog_ = std::make_shared<ograf::OgrafCatalog>(ograf::defaultOgrafCacheRoot());
+  ografHost_ = std::make_unique<ograf::OgrafAdapterHost>(*browserSources_, ografCatalog_->cacheRoot());
+  ograf_ = std::make_unique<ograf::OgrafController>(
+      ografCatalog_, *ografHost_,
+      [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+      },
+      [](uint64_t& freeMb) {
+        const auto sample = core::sampleSystemMemory();
+        freeMb = sample.commitAvailableBytes / (1024ull * 1024ull);
+        return core::classifySystemMemory(sample);
+      });
+  ograf_->onCanvasSize(outputWidth_, outputHeight_, static_cast<double>(outputFps_));
+  ograf_->onActionResult = [this](const std::string& instanceId, const ograf::ActionOutcome& outcome) {
+    rpc::Json::Object event{{"type", "ograf-action-result"},
+                            {"instanceId", instanceId},
+                            {"seq", static_cast<double>(outcome.seq)},
+                            {"method", outcome.method},
+                            {"statusCode", outcome.statusCode},
+                            {"statusMessage", outcome.statusMessage}};
+    if (outcome.currentStep) event["currentStep"] = *outcome.currentStep;
+    std::lock_guard lock(ografEventsMutex_);
+    if (ografEvents_.size() >= 256) ografEvents_.erase(ografEvents_.begin());  // a wake-up: readers use recentActions
+    ografEvents_.emplace_back(std::move(event));
+  };
+  ograf::OgrafController* controller = ograf_.get();
+  modules::BrowserSourceHostAdapter::OgrafTargetEvents events;
+  events.onMessage = [controller](const std::string& target, const std::string& json) {
+    controller->onChannelMessage(target, json);
+  };
+  events.onGeneration = [controller](const std::string& target, uint64_t generation) {
+    controller->onHostGeneration(target, generation);
+  };
+  events.onGaveUp = [controller](const std::string& target, const std::string& reason) {
+    controller->onHostGaveUp(target, reason);
+  };
+  browserSources_->setOgrafTargetEvents(std::move(events));
+}
+
+// The supervisor for OGraf: timeouts, the catalog rescan and the targets'
+// frame counters, every 250 ms. Started by the first ograf-* request.
+void MediaCore::ensureOgrafTicker() {
+  if (ografTicker_.joinable()) return;
+  ografTicker_ = std::thread([this] {
+    while (!ografStop_.load()) {
+      const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      ograf_->tick(now);
+      for (const auto& item : browserSources_->telemetry()) {
+        if (item.kind != "ograf-target") continue;
+        ograf::OgrafController::TargetTelemetry telemetry;
+        telemetry.health = item.health;
+        telemetry.lastError = item.lastError;
+        telemetry.generation = item.generation;
+        telemetry.framesPainted = item.framesPainted;
+        telemetry.framesHeld = item.framesHeld;
+        telemetry.framesLate = item.framesLate;
+        telemetry.framesDropped = item.framesDropped;
+        telemetry.restartCount = item.restartCount;
+        ograf_->setTargetTelemetry(item.id.substr(std::string("ograf:").size()), telemetry);
+      }
+      for (int i = 0; i < 25 && !ografStop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  });
+}
+
+rpc::Json MediaCore::ografCommand(const std::string& type, const rpc::Json& payload) {
+  ensureOgrafTicker();
+  const auto optionalInt = [&](const char* key) -> std::optional<int> {
+    const auto* value = payload.get(key);
+    if (!value || !value->isNumber()) return std::nullopt;
+    return static_cast<int>(value->asNumber());
+  };
+  const auto data = [&](const char* key) { const auto* value = payload.get(key); return value ? *value : rpc::Json(); };
+  const bool skip = payload.get("skipAnimation") && payload.get("skipAnimation")->asBool();
+  ograf::CommandResult result;
+  if (type == "ograf-source-add") result = ograf_->addSource(payload.getString("path"));
+  else if (type == "ograf-source-remove") result = ograf_->removeSource(payload.getString("sourceId"));
+  else if (type == "ograf-load")
+    result = ograf_->load(payload.getString("target"), payload.getString("graphicId"), data("data"),
+                          payload.getString("revision"), payload.getString("instanceId"));
+  else if (type == "ograf-play")
+    result = ograf_->play(payload.getString("instanceId"), optionalInt("goto"), optionalInt("delta"), skip);
+  else if (type == "ograf-stop") result = ograf_->stop(payload.getString("instanceId"), skip);
+  else if (type == "ograf-update") result = ograf_->update(payload.getString("instanceId"), data("data"), skip);
+  else if (type == "ograf-custom")
+    result = ograf_->custom(payload.getString("instanceId"), payload.getString("actionId"), data("payload"), skip);
+  else if (type == "ograf-dispose") result = ograf_->dispose(payload.getString("instanceId"));
+  else if (type == "ograf-clear") result = ograf_->clear(payload.getString("target"));
+  else result = ograf::CommandResult{false, 400, "unknown request " + type};
+  if (!result.ok) ::corevideo::core::nativeLogf("[ograf] %s refused %d: %s\n", type.c_str(), result.statusCode,
+                                              result.statusMessage.c_str());
+  rpc::Json::Object reply{{"ok", result.ok}, {"statusCode", result.statusCode}, {"statusMessage", result.statusMessage}};
+  if (!result.instanceId.empty()) reply["instanceId"] = result.instanceId;
+  if (!result.pairedInstanceId.empty()) reply["pairedInstanceId"] = result.pairedInstanceId;
+  if (result.actionSeq != 0) reply["actionSeq"] = static_cast<double>(result.actionSeq);
+  return rpc::Json(std::move(reply));
+}
+
+rpc::Json MediaCore::ografState() const { return ograf_ ? ograf_->snapshotNode() : rpc::Json(); }
+
+std::vector<rpc::Json> MediaCore::drainOgrafEvents() {
+  std::lock_guard lock(ografEventsMutex_);
+  std::vector<rpc::Json> events;
+  events.swap(ografEvents_);
+  return events;
+}
+
+// OGraf targets of `kind` whose host has a picture this tick (spec §8.3). A
+// target without one draws nothing: never a slate over Program.
+void MediaCore::appendOgrafLayers(modules::CompositorRenderPlan& plan,
+                                  const std::vector<modules::VideoFrame>& videoFrames, const char* kind) const {
+  if (!ograf_) return;
+  std::vector<std::string> live;
+  for (const auto& target : ograf_->liveTargets(kind)) {
+    const std::string key = "ograf:" + target;
+    const bool pictured = std::any_of(videoFrames.begin(), videoFrames.end(), [&](const modules::VideoFrame& frame) {
+      return frame.participantId == key && frame.hasContent();
+    });
+    if (pictured) live.push_back(target);
+  }
+  ograf::appendOgrafLayers(plan.layers, kind, live, outputWidth_, outputHeight_);
 }
 
 namespace {
@@ -5150,6 +5284,7 @@ modules::CompositorRenderPlan MediaCore::buildProgramScenePlan(const std::vector
 modules::CompositorRenderPlan MediaCore::buildCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
   auto plan = applyTakeTransition(buildProgramScenePlan(videoFrames), videoFrames);
   graphicsInstances_.append(plan, false, videoFrames, graphics::GraphicsInstances::ScopePass::Global);
+  appendOgrafLayers(plan, videoFrames, "program");
   programBlackout_.append(plan);
   return plan;
 }
@@ -5455,6 +5590,7 @@ modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const 
   // R3: preview keeps the held frame — never a black cut — regardless of the
   // stored per-source policy; only the real Program pass reads it.
   graphicsInstances_.append(plan, true, videoFrames, rehearsal ? graphics::GraphicsInstances::ScopePass::Rehearsal : graphics::GraphicsInstances::ScopePass::All);
+  appendOgrafLayers(plan, videoFrames, "preview");
   holdDropoutForMonitoring(plan);
   return plan;
 }

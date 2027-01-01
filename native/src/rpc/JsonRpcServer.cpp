@@ -595,6 +595,20 @@ Json JsonRpcServer::handle(const Json& request) {
     return success(id, Json::Object{{"type", "browser-sources"}, {"browserSources", state}});
   }
 
+  // OGraf lane 2 Task 7: each ograf-* request replies at once (the outcome follows
+  // as an ograf-action-result event).
+  if (hasType(request, "ograf-source-add") || hasType(request, "ograf-source-remove") ||
+      hasType(request, "ograf-load") || hasType(request, "ograf-play") || hasType(request, "ograf-stop") ||
+      hasType(request, "ograf-update") || hasType(request, "ograf-custom") || hasType(request, "ograf-dispose") ||
+      hasType(request, "ograf-clear")) {
+    const Json* payload = request.get("payload");
+    const Json empty(Json::Object{});
+    Json reply = mediaCore_.ografCommand(request.getString("type"), payload && payload->isObject() ? *payload : empty);
+    Json::Object body = reply.asObject();
+    body["type"] = Json("ograf-result");
+    return success(id, std::move(body));
+  }
+
   if (hasType(request, "browser-reload")) {
     const Json* payload = request.get("payload");
     if (!payload || !payload->isObject()) {
@@ -1203,6 +1217,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
       }
       for (const auto& event : resources) enqueueResource(event);
       for (const auto& event : std::move(grades).assemble()) enqueueResource(event);
+      for (const auto& event : mediaCore_.drainOgrafEvents()) enqueueResource(event);  // own lock, not coreMutex
       std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
   });

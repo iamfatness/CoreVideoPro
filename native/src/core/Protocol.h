@@ -136,7 +136,7 @@ inline constexpr std::array<std::string_view, 73> kNativeMediaCoreCommandTypes =
 // Every request type JsonRpcServer dispatches on. ContractParity compares this
 // with the dispatcher in both directions and checks that each request the C#
 // and Swift shells send is in it.
-inline constexpr std::array<std::string_view, 60> kCoreRequestTypes = {
+inline constexpr std::array<std::string_view, 69> kCoreRequestTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -197,6 +197,16 @@ inline constexpr std::array<std::string_view, 60> kCoreRequestTypes = {
     "get-vst-state",
     "set-vst-param",
     "set-vst-state",
+    // OGraf lane 2 Task 7 (MediaCore::ografCommand).
+    "ograf-source-add",
+    "ograf-source-remove",
+    "ograf-load",
+    "ograf-play",
+    "ograf-stop",
+    "ograf-update",
+    "ograf-custom",
+    "ograf-dispose",
+    "ograf-clear",
 };
 
 // Studio key preview fact (graphics 1.3.0, W4 Task 4.4): {sharedHandleHex,

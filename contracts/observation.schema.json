@@ -76,6 +76,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "ograf": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "captionTrack": {
       "typed": "include",
       "qualification": "include",

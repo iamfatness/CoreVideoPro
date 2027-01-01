@@ -1207,6 +1207,7 @@ if(BUILD_TESTING)
     tests/OgrafControllerTest.cpp
     tests/OgrafCorePipeTest.cpp
     tests/OgrafLayersTest.cpp
+    tests/MediaCoreOgrafTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp
