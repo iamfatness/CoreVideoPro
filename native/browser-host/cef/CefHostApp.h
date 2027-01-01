@@ -19,8 +19,10 @@ class CefHostApp : public CefApp, public CefBrowserProcessHandler {
   // `onChildLaunch` gets the --type of every child process Chromium starts
   // (any thread): FrameRingWriter::onChildProcessLaunch.
   using ChildLaunch = std::function<void(const std::string& type)>;
-  CefHostApp(const AdapterLuid& adapter, ChildLaunch onChildLaunch)
-      : adapter_(adapter), onChildLaunch_(std::move(onChildLaunch)) {}
+  // `ografHarness`: OGraf targets play media with sound (the harness has no user
+  // gesture), so the autoplay policy is lifted (OGraf lane 2 Task 7b).
+  CefHostApp(const AdapterLuid& adapter, ChildLaunch onChildLaunch, bool ografHarness = false)
+      : adapter_(adapter), onChildLaunch_(std::move(onChildLaunch)), ografHarness_(ografHarness) {}
 
   // Browser process only (process_type empty):
   //   --disable-component-update  MANDATORY (spike: the component updater blocks
@@ -45,6 +47,7 @@ class CefHostApp : public CefApp, public CefBrowserProcessHandler {
  private:
   AdapterLuid adapter_;
   ChildLaunch onChildLaunch_;
+  bool ografHarness_ = false;
   IMPLEMENT_REFCOUNTING(CefHostApp);
 };
 

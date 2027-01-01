@@ -381,7 +381,8 @@ int runHost(void* sandboxInfo) {
     }
 
     CefRefPtr<cvp::CefHostApp> app(new cvp::CefHostApp(
-        writer.adapter(), [&writer](const std::string& type) { writer.onChildProcessLaunch(type); }));
+        writer.adapter(), [&writer](const std::string& type) { writer.onChildProcessLaunch(type); },
+        options.ografHarness));
     const CefSettings settings = cvp::CefHostApp::settings(profile, sandboxInfo != nullptr);
     if (!CefInitialize(mainArgs, settings, app.get(), sandboxInfo)) {
       // Not exit 3: the runtime loaded and matched (checkRuntime). This is CEF
