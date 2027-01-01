@@ -237,8 +237,10 @@
                                             <TextBox Header="Stream ID"
                                                      PlaceholderText="Optional receiver routing ID"
                                                      Text="{x:Bind StreamId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBox Header="Passphrase"
-                                                     Text="{x:Bind Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <PasswordBox Header="Passphrase"
+                                                     AutomationProperties.Name="SRT input passphrase"
+                                                     PasswordRevealMode="Peek"
+                                                     Password="{x:Bind Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>

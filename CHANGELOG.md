@@ -6,6 +6,12 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Stream keys and SRT passphrases are masked.** The RTMP stream key and the SRT passphrase in
+  Settings, and the SRT input passphrase on Sources, show as dots; hold the eye button to check
+  one. A screen share or a capture of Settings no longer shows them.
+
 ## [1.6.1] - 2026-12-31
 
 ### Security
