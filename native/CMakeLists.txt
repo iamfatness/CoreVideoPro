@@ -31,6 +31,16 @@ string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEBCAM_FRAMER_BYTES "${WEBCAM
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/WebcamFramerAsset.h"
   "#pragma once\nstatic constexpr unsigned char webcamFramerPng[] = {${WEBCAM_FRAMER_BYTES}};\n")
 
+# OGraf lane 2: the vendored OGraf v1 JSON Schemas (third_party/ograf), embedded
+# for src/ograf/OgrafSchema.cpp.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoreVideoEmbed.cmake")
+file(GLOB_RECURSE COREVIDEO_OGRAF_SCHEMA_FILES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ograf/v1/json-schemas/*.json")
+cvp_embed_files(OUT "${CMAKE_CURRENT_BINARY_DIR}/generated/OgrafSchemaFiles.generated.h"
+  NAMESPACE corevideo::ograf::generated_schema ARRAY kOgrafSchemaFiles
+  BASE "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ograf/v1/json-schemas"
+  FILES ${COREVIDEO_OGRAF_SCHEMA_FILES})
+
 set(VOLT_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/../native-shell/CoreVideoPro.WinUI/Assets/StoreLogo.png")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VOLT_LOGO}")
 file(READ "${VOLT_LOGO}" VOLT_LOGO_HEX HEX)
@@ -191,6 +201,7 @@ add_library(corevideo_native
   src/modules/AsyncAudioMonitorOutput.cpp
   src/modules/OutputDestinationSupervisor.cpp
   src/modules/BrowserSourceHostAdapter.cpp
+  src/ograf/OgrafSchema.cpp
   src/compositor/CompositorOverlayRaster.cpp
   src/compositor/OutputWatermark.cpp
   src/modules/IsoOutputWatermark.cpp
@@ -1178,6 +1189,7 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/BrowserFrameRingTest.cpp
     tests/BrowserRingAdapterTest.cpp
+    tests/OgrafSchemaTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp
