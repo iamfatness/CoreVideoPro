@@ -284,3 +284,12 @@ What is not done yet, stated plainly. The ordered work list is [`docs/BACKLOG.md
   [`docs/reference/panelist-tally.md`](docs/reference/panelist-tally.md) · Comms:
   [`docs/reference/comms-talkback.md`](docs/reference/comms-talkback.md)
 - Shell setup: [`native-shell/README.md`](native-shell/README.md) · [`studio/README.md`](studio/README.md)
+
+## Licence
+
+Copyright 2026-2027 John Wallace.
+
+The source is published under the [Elastic License 2.0](LICENSE). You may use, copy, change and
+share it, with three limits: you may not offer it to others as a hosted or managed service; you may
+not move, change, disable or get around its licence keys or licence checks; and you may not remove
+or hide licensing, copyright or other notices. Third-party components keep their own licences ([`docs/alpha-third-party-inventory.md`](docs/alpha-third-party-inventory.md)).
