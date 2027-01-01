@@ -46,6 +46,10 @@
 #include <thread>
 #include <vector>
 
+namespace corevideo::ograf {
+class OgrafCorePipe;
+}
+
 namespace corevideo::modules {
 
 struct D3DVideoConsumer;          // D3DVideoFrame.h (Windows D3D11)
@@ -54,7 +58,8 @@ class BrowserFrameRingReader;     // BrowserFrameRingReader.h (Windows D3D11)
 // Plain-data health/telemetry snapshot for one browser source (MediaCore turns
 // this into the `browserSources` snapshot node).
 struct BrowserSourceTelemetry {
-  std::string id;      // "browser:<n>"
+  std::string id;      // "browser:<n>", or "ograf:<target>" for an OGraf target
+  std::string kind = "browser";  // "browser" | "ograf-target" (OGraf lane 2 Task 5)
   std::string url;
   int width = 0;
   int height = 0;
@@ -106,7 +111,15 @@ struct BrowserHostLaunch {
   uint64_t generation = 0;
   int32_t adapterLuidHigh = 0;
   uint32_t adapterLuidLow = 0;
+  // OGraf target (OGraf lane 2 Task 5): the harness mode arguments; `url` is unused.
+  bool ografHarness = false;
+  std::string controlPipe;
+  std::string ografCache;
+  std::string profileKey;
 };
+
+// The host's command line after the executable (browser-host/cef/HostOptions.h).
+[[nodiscard]] std::vector<std::string> browserHostArguments(const BrowserHostLaunch& launch);
 
 class BrowserSourceHostAdapter {
  public:
@@ -133,6 +146,25 @@ class BrowserSourceHostAdapter {
   // dead/gave-up host gets a fresh restart cycle (policy reset). Returns false
   // with `error` set when the id is unknown.
   bool reloadSource(const std::string& id, std::string& error);
+
+  // OGraf lane 2 Task 5: an OGraf target ("program-1".."preview-4") is one more
+  // host on the same frame ring, supervision and wedge rules, launched in harness
+  // mode with its own control pipe per generation. Its frames are keyed
+  // "ograf:<targetId>"; enumerate() never lists it (it is not a capture device);
+  // telemetry() rows carry kind "ograf-target". Adding a target that exists at
+  // another size restarts it at the new size. Returns "ograf:<targetId>".
+  std::string addOgrafTarget(const std::string& targetId, int width, int height, const std::string& cacheDir,
+                             std::string& error);
+  bool removeOgrafTarget(const std::string& targetId);
+  // Queues one control frame for the target's current host; false without one.
+  bool sendOgraf(const std::string& targetId, const std::string& json);
+  struct OgrafTargetEvents {
+    std::function<void(const std::string& targetId, const std::string& json)> onMessage;      // pipe thread
+    std::function<void(const std::string& targetId, uint64_t generation)> onGeneration;       // supervisor, unlocked
+    std::function<void(const std::string& targetId, const std::string& reason)> onGaveUp;     // supervisor, unlocked
+  };
+  // Set before the first target is added.
+  void setOgrafTargetEvents(OgrafTargetEvents events);
 
   // Browser sources presented as capture devices (kind "browser") so they appear
   // in the Sources pickers exactly like screens do.
@@ -273,14 +305,26 @@ class BrowserSourceHostAdapter {
     int32_t adapterLuidHigh = 0;
     uint32_t adapterLuidLow = 0;
     bool launched = false;           // a host was launched at least once (adapter LUID known)
+
+    // OGraf target (empty ografTarget = a browser source).
+    std::string ografTarget;
+    std::string ografCache;
+    std::shared_ptr<ograf::OgrafCorePipe> ografPipe;
+    bool ografGaveUpReported = false;
   };
+  // The frame key: "capture:browser:<n>" for a browser source, "ograf:<target>" for a target.
+  static std::string frameKey(const Source& source);
 
   void ensureSupervisorStarted();
   void supervisorLoop();
   void readerLoop();
   // Runs UNLOCKED. Returns true and fills the handles on success.
-  bool spawnHost(const Source& snapshot, void*& processHandle, void*& stdinWrite,
+  bool spawnHost(const Source& snapshot, const BrowserHostLaunch& launch, void*& processHandle, void*& stdinWrite,
                  std::string& error) const;
+  // Queued under mutex_, run by the supervisor with mutex_ released (OGraf events,
+  // and closing retired control pipes, whose threads call into the controller).
+  void flushDeferredLocked(std::unique_lock<std::mutex>& lock);
+  void retireOgrafPipeLocked(Source& source);
   static void closeProcessLocked(Source& source);
   // Counts a source's pending #1609 holds as Held and forgets its page.
   static void flushMissedFramesLocked(Source& source);
@@ -306,6 +350,9 @@ class BrowserSourceHostAdapter {
   std::shared_ptr<D3DVideoConsumer> renderTarget_;
   std::vector<SourceVideoDemand> demands_;
   std::vector<std::shared_ptr<BrowserFrameRingReader>> retiredRings_;
+  OgrafTargetEvents ografEvents_;
+  std::vector<std::function<void()>> deferred_;
+  std::vector<std::shared_ptr<ograf::OgrafCorePipe>> retiredPipes_;
   std::function<int64_t()> clockForTest_;
   LaunchHook launchHookForTest_;
   bool traceCalls_ = false;

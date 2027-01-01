@@ -269,6 +269,15 @@ test('hidden instances are mounted with visibility hidden until show', async () 
   assert.equal(mounted.get('og-1').hidden, true);
 });
 
+test('a show sent while the module is still importing applies at mount', async () => {
+  class G { async load() {} }
+  const { harness, mounted } = rig({ '/r/abc/graphic.mjs': G });
+  harness.receive(loadMsg(1, 'og-1'));
+  harness.receive({ op: 'show', instanceId: 'og-1' });
+  await settle();
+  assert.equal(mounted.get('og-1').hidden, false);
+});
+
 test('instances stack newest on top', async () => {
   class G { async load() {} }
   const { harness, mounted } = rig({ '/r/abc/graphic.mjs': G });

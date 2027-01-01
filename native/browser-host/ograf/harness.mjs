@@ -82,7 +82,7 @@ export function createHarness(deps) {
       post({ seq, instanceId, statusCode: 409, statusMessage: `instance ${instanceId} already loaded` });
       return;
     }
-    const record = { instanceId, element: null, mounted: false, removed: false, queue: Promise.resolve() };
+    const record = { instanceId, element: null, mounted: false, removed: false, hidden: msg.hidden !== false, queue: Promise.resolve() };
     instances.set(instanceId, record);
     record.queue = (async () => {
       try {
@@ -96,7 +96,7 @@ export function createHarness(deps) {
           return;
         }
         record.element = createElement(tagFor(instanceId));
-        mount(instanceId, record.element, { hidden: msg.hidden !== false, z: ++nextZ });
+        mount(instanceId, record.element, { hidden: record.hidden, z: ++nextZ });
         record.mounted = true;
         const value = await withTimeout(() => record.element.load({
           data: msg.data ?? {}, renderType: 'realtime', renderCharacteristics: msg.renderCharacteristics,
@@ -182,7 +182,9 @@ export function createHarness(deps) {
 
   function visibility(msg, hidden) {
     const record = instances.get(msg.instanceId);
-    if (record?.mounted) setHidden(msg.instanceId, hidden);
+    if (!record) return;
+    record.hidden = hidden;  // a show before the mount applies at the mount
+    if (record.mounted) setHidden(msg.instanceId, hidden);
   }
 
   return {

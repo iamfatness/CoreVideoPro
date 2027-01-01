@@ -5,6 +5,7 @@
 
 #include "modules/BrowserSourceShm.h"
 #include "modules/CpuSourcePreparation.h"
+#include "ograf/OgrafCorePipe.h"
 
 #include <algorithm>
 #include <chrono>
@@ -183,8 +184,136 @@ BrowserSourceHostAdapter::~BrowserSourceHostAdapter() {
   }
   if (reader_.joinable()) reader_.join();
   retired.clear();  // off the mutex: a ring reader's CPU branch joins its workers
+  std::vector<std::shared_ptr<ograf::OgrafCorePipe>> pipes;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    retiredRings_.clear();
+    pipes.swap(retiredPipes_);
+    deferred_.clear();
+  }
+  for (auto& pipe : pipes) pipe->close();
+}
+
+std::string BrowserSourceHostAdapter::frameKey(const Source& source) {
+  return source.ografTarget.empty() ? "capture:" + source.id : source.id;
+}
+
+std::vector<std::string> browserHostArguments(const BrowserHostLaunch& launch) {
+  std::vector<std::string> args;
+  if (launch.ografHarness) {
+    args = {"--ograf-harness", "--control-pipe", launch.controlPipe, "--ograf-cache", launch.ografCache,
+            "--profile-key", launch.profileKey};
+  } else {
+    args = {"--url", launch.url};
+  }
+  const std::vector<std::string> rest = {
+      "--width", std::to_string(launch.width), "--height", std::to_string(launch.height),
+      "--core-pid", std::to_string(launch.corePid), "--ordinal", std::to_string(launch.ordinal),
+      "--generation", std::to_string(launch.generation), "--adapter-luid",
+      std::to_string(launch.adapterLuidHigh) + ":" + std::to_string(launch.adapterLuidLow)};
+  args.insert(args.end(), rest.begin(), rest.end());
+  return args;
+}
+
+void BrowserSourceHostAdapter::setOgrafTargetEvents(OgrafTargetEvents events) {
   std::lock_guard<std::mutex> lock(mutex_);
-  retiredRings_.clear();
+  ografEvents_ = std::move(events);
+}
+
+std::string BrowserSourceHostAdapter::addOgrafTarget(const std::string& targetId, int width, int height,
+                                                     const std::string& cacheDir, std::string& error) {
+  if (targetId.empty() || targetId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos) {
+    error = "invalid OGraf target id '" + targetId + "'";
+    return {};
+  }
+  if (width < 16 || height < 16 || width > 4096 || height > 4096) {
+    error = "OGraf target size must be within 16..4096";
+    return {};
+  }
+  const std::string id = "ograf:" + targetId;
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sources_.find(id);
+    if (it != sources_.end()) {
+      Source& source = it->second;
+      if (source.width == width && source.height == height) return id;
+      // A new canvas size: the next host renders at it (the controller recovers the instances).
+      source.width = width;
+      source.height = height;
+      closeProcessLocked(source);
+      closeMappingLocked(source);
+      retireOgrafPipeLocked(source);
+      source.policy.reset();
+      source.lastError.clear();
+      source.ografGaveUpReported = false;
+      retired = takeRetiredRingsLocked();
+    } else {
+      const int ordinal = nextOrdinal_++;
+      Source source;
+      source.id = id;
+      source.url = "ograf";
+      source.width = width;
+      source.height = height;
+      source.fps = 60;
+      source.ordinal = static_cast<uint32_t>(ordinal);
+      source.shmName = browsershm::shmName(currentPid(), ordinal);
+      source.ografTarget = targetId;
+      source.ografCache = cacheDir;
+      sources_.emplace(id, std::move(source));
+    }
+  }
+  ::corevideo::core::nativeLogf("[ograf] target %s %dx%d\n", targetId.c_str(), width, height);
+  retired.clear();
+  ensureSupervisorStarted();
+  supervisorCv_.notify_all();
+  return id;
+}
+
+bool BrowserSourceHostAdapter::removeOgrafTarget(const std::string& targetId) {
+  std::vector<std::shared_ptr<BrowserFrameRingReader>> retired;
+  std::vector<std::shared_ptr<ograf::OgrafCorePipe>> pipes;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sources_.find("ograf:" + targetId);
+    if (it == sources_.end() || it->second.ografTarget.empty()) return false;
+    closeProcessLocked(it->second);
+    closeMappingLocked(it->second);
+    retireOgrafPipeLocked(it->second);
+    sources_.erase(it);
+    retired = takeRetiredRingsLocked();
+    pipes.swap(retiredPipes_);
+  }
+  for (auto& pipe : pipes) pipe->close();  // off the mutex: its thread calls into the controller
+  return true;
+}
+
+bool BrowserSourceHostAdapter::sendOgraf(const std::string& targetId, const std::string& json) {
+  std::shared_ptr<ograf::OgrafCorePipe> pipe;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sources_.find("ograf:" + targetId);
+    if (it == sources_.end() || it->second.processHandle == nullptr) return false;
+    pipe = it->second.ografPipe;
+  }
+  return pipe && pipe->send(json);
+}
+
+void BrowserSourceHostAdapter::retireOgrafPipeLocked(Source& source) {
+  if (source.ografPipe) retiredPipes_.push_back(std::move(source.ografPipe));
+  source.ografPipe.reset();
+}
+
+void BrowserSourceHostAdapter::flushDeferredLocked(std::unique_lock<std::mutex>& lock) {
+  if (deferred_.empty() && retiredPipes_.empty()) return;
+  std::vector<std::function<void()>> work;
+  work.swap(deferred_);
+  std::vector<std::shared_ptr<ograf::OgrafCorePipe>> pipes;
+  pipes.swap(retiredPipes_);
+  lock.unlock();
+  for (auto& pipe : pipes) pipe->close();
+  for (auto& fn : work) fn();
+  lock.lock();
 }
 
 std::vector<std::shared_ptr<BrowserFrameRingReader>> BrowserSourceHostAdapter::takeRetiredRingsLocked() {
@@ -381,6 +510,7 @@ std::vector<CaptureDeviceInfo> BrowserSourceHostAdapter::enumerate() const {
   std::vector<CaptureDeviceInfo> infos;
   infos.reserve(sources_.size());
   for (const auto& [id, source] : sources_) {
+    if (!source.ografTarget.empty()) continue;  // an OGraf target is not a capture device
     CaptureDeviceInfo info;
     info.id = id;
     info.name = "Browser: " + (source.url.size() > 60 ? source.url.substr(0, 57) + "..." : source.url);
@@ -430,7 +560,7 @@ std::vector<VideoFrame> BrowserSourceHostAdapter::pollVideoFrames(int64_t timest
       continue;
     }
     VideoFrame frame;
-    frame.participantId = "capture:" + id;
+    frame.participantId = frameKey(source);
     frame.width = frame.naturalWidth = source.lastImage->width;
     frame.height = frame.naturalHeight = source.lastImage->height;
     frame.gpuPixels = source.lastImage;
@@ -671,6 +801,7 @@ std::vector<BrowserSourceTelemetry> BrowserSourceHostAdapter::telemetry() const 
   for (const auto& [id, source] : sources_) {
     BrowserSourceTelemetry item;
     item.id = id;
+    item.kind = source.ografTarget.empty() ? "browser" : "ograf-target";
     item.url = source.url;
     item.width = source.width;
     item.height = source.height;
@@ -872,7 +1003,7 @@ void BrowserSourceHostAdapter::superviseRingsLocked(std::unique_lock<std::mutex>
     job.id = id;
     job.spawnGeneration = source.generation;
     job.names = {static_cast<uint32_t>(currentPid()), source.ordinal, source.ringGeneration, source.width,
-                 source.height, "capture:" + id};
+                 source.height, frameKey(source)};
     job.lastChance = now >= source.ringOpenDeadlineMs;
     jobs.push_back(std::move(job));
   }
@@ -1017,6 +1148,10 @@ void BrowserSourceHostAdapter::supervisorLoop() {
     if (stopping_) {
       break;
     }
+    flushDeferredLocked(lock);
+    if (stopping_) {
+      break;
+    }
     const int64_t now = nowMs();
 
 #ifdef _WIN32
@@ -1033,6 +1168,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       GetExitCodeProcess(static_cast<HANDLE>(source.processHandle), &exitCode);
       closeProcessLocked(source);
       closeMappingLocked(source);
+      retireOgrafPipeLocked(source);
       if (isPermanentBrowserHostExit(static_cast<int>(exitCode))) {
         source.policy.onPermanentFailure();  // the environment is wrong: respawning cannot help
       } else if (static_cast<int>(exitCode) == kBrowserHostExitDeviceRemoved) {
@@ -1051,6 +1187,15 @@ void BrowserSourceHostAdapter::supervisorLoop() {
                    source.policy.gaveUp()
                        ? "GIVING UP; reload the source to retry"
                        : "restarting with backoff");
+      if (!source.ografTarget.empty() && source.policy.gaveUp() && !source.ografGaveUpReported) {
+        source.ografGaveUpReported = true;
+        if (auto onGaveUp = ografEvents_.onGaveUp) {
+          const std::string target = source.ografTarget;
+          const std::string reason = "renderer host gave up after " +
+                                     std::to_string(BrowserHostRestartPolicy::kMaxConsecutiveFailures) + " restarts";
+          deferred_.push_back([onGaveUp, target, reason] { onGaveUp(target, reason); });
+        }
+      }
       }
 #endif
 
@@ -1104,6 +1249,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
       void* processHandle = nullptr;
       void* stdinWrite = nullptr;
       std::string error;
+      std::shared_ptr<ograf::OgrafCorePipe> pipe;
     };
 #ifdef _WIN32
     int32_t luidHigh = 0;
@@ -1117,6 +1263,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
 #endif
     const LaunchHook hook = launchHookForTest_;
 #endif
+    const auto onOgrafMessage = ografEvents_.onMessage;
     lock.unlock();
     std::vector<SpawnOutcome> outcomes;
     outcomes.reserve(jobs.size());
@@ -1128,21 +1275,43 @@ void BrowserSourceHostAdapter::supervisorLoop() {
 #ifdef _WIN32
       outcome.luidHigh = luidHigh;
       outcome.luidLow = luidLow;
-      if (!CVP_BROWSER_RING || !haveTarget) {
+      BrowserHostLaunch launch{job.snapshot.url, job.snapshot.width, job.snapshot.height,
+                               static_cast<uint32_t>(currentPid()), job.snapshot.ordinal,
+                               job.snapshot.ringGeneration, luidHigh, luidLow};
+      if (!job.snapshot.ografTarget.empty()) {
+        // OGraf lane 2 Task 5: the control pipe exists before the host starts.
+        launch.ografHarness = true;
+        launch.controlPipe = ograf::ografPipeName(launch.corePid, launch.ordinal, launch.generation);
+        launch.ografCache = job.snapshot.ografCache;
+        launch.profileKey = "ograf-" + job.snapshot.ografTarget;
+        const std::string target = job.snapshot.ografTarget;
+        outcome.pipe = ograf::OgrafCorePipe::create(
+            launch.controlPipe,
+            [onOgrafMessage, target](const std::string& json) {
+              if (onOgrafMessage) onOgrafMessage(target, json);
+            },
+            outcome.error);
+      }
+      if (!job.snapshot.ografTarget.empty() && !outcome.pipe) {
+        // outcome.error names the pipe failure; retried with backoff.
+      } else if (!CVP_BROWSER_RING || !haveTarget) {
         outcome.error = kNoRenderTargetError;
         outcome.permanent = true;
       } else if (hook) {
-        BrowserHostLaunch launch{job.snapshot.url, job.snapshot.width, job.snapshot.height,
-                                 static_cast<uint32_t>(currentPid()), job.snapshot.ordinal,
-                                 job.snapshot.ringGeneration, luidHigh, luidLow};
         outcome.ok = hook(launch, outcome.processHandle, outcome.stdinWrite, outcome.error);
       } else {
         job.snapshot.adapterLuidHigh = luidHigh;
         job.snapshot.adapterLuidLow = luidLow;
-        outcome.ok = spawnHost(job.snapshot, outcome.processHandle, outcome.stdinWrite, outcome.error);
+        outcome.ok = spawnHost(job.snapshot, launch, outcome.processHandle, outcome.stdinWrite, outcome.error);
+      }
+      if (!outcome.ok && outcome.pipe) {
+        outcome.pipe->close();
+        outcome.pipe.reset();
       }
 #else
-      outcome.ok = spawnHost(job.snapshot, outcome.processHandle, outcome.stdinWrite, outcome.error);
+      BrowserHostLaunch launch{job.snapshot.url, job.snapshot.width, job.snapshot.height, 0, job.snapshot.ordinal,
+                               job.snapshot.ringGeneration, 0, 0};
+      outcome.ok = spawnHost(job.snapshot, launch, outcome.processHandle, outcome.stdinWrite, outcome.error);
 #endif
       outcomes.push_back(std::move(outcome));
     }
@@ -1163,6 +1332,7 @@ void BrowserSourceHostAdapter::supervisorLoop() {
           CloseHandle(static_cast<HANDLE>(outcome.stdinWrite));
         }
 #endif
+        if (outcome.pipe) retiredPipes_.push_back(std::move(outcome.pipe));
         continue;
       }
       Source& source = it->second;
@@ -1199,6 +1369,15 @@ void BrowserSourceHostAdapter::supervisorLoop() {
         if (preparation_) source.reader = std::make_shared<CpuReader>(source);
 #endif
         ++source.restartCount;
+        if (!source.ografTarget.empty()) {
+          retireOgrafPipeLocked(source);
+          source.ografPipe = std::move(outcome.pipe);
+          if (auto onGeneration = ografEvents_.onGeneration) {
+            const std::string target = source.ografTarget;
+            const uint64_t generation = static_cast<uint64_t>(source.restartCount);
+            deferred_.push_back([onGeneration, target, generation] { onGeneration(target, generation); });
+          }
+        }
         source.lastSequence = 0;
         source.lastMapAttemptMs = 0;
         ::corevideo::core::nativeLogf("[browser] %s host spawned (attempt %d, generation %llu)\n",
@@ -1211,6 +1390,16 @@ void BrowserSourceHostAdapter::supervisorLoop() {
           source.policy.onFailure(commitNow);
         }
         source.lastError = outcome.error;
+        if (!source.ografTarget.empty() && source.policy.gaveUp() && !source.ografGaveUpReported) {
+          source.ografGaveUpReported = true;
+          if (auto onGaveUp = ografEvents_.onGaveUp) {
+            const std::string target = source.ografTarget;
+            const std::string reason = "renderer host gave up after " +
+                                       std::to_string(BrowserHostRestartPolicy::kMaxConsecutiveFailures) +
+                                       " restarts: " + outcome.error;
+            deferred_.push_back([onGaveUp, target, reason] { onGaveUp(target, reason); });
+          }
+        }
         ::corevideo::core::nativeLogf("[browser] WARNING %s host SPAWN FAILED (failure %d/%d): %s — %s\n",
                      outcome.id.c_str(), source.policy.consecutiveFailures(),
                      BrowserHostRestartPolicy::kMaxConsecutiveFailures, outcome.error.c_str(),
@@ -1221,8 +1410,9 @@ void BrowserSourceHostAdapter::supervisorLoop() {
   }
 }
 
-bool BrowserSourceHostAdapter::spawnHost(const Source& snapshot, void*& processHandle,
-                                         void*& stdinWrite, std::string& error) const {
+bool BrowserSourceHostAdapter::spawnHost(const Source& snapshot, const BrowserHostLaunch& launch,
+                                         void*& processHandle, void*& stdinWrite, std::string& error) const {
+  (void)launch;
   processHandle = nullptr;
   stdinWrite = nullptr;
 #ifndef _WIN32
@@ -1314,15 +1504,10 @@ bool BrowserSourceHostAdapter::spawnHost(const Source& snapshot, void*& processH
   // The Program-clocked frame ring (OGraf lane 1, browser-host/cef/HostOptions.h):
   // the core's pid, the source ordinal and this launch's generation name the
   // ring; the adapter LUID (decimal) is the compositor's.
+  // (validateAddRequest refuses quotes, whitespace and backslashes in a URL; the
+  // OGraf arguments are built here, so quoting each one is enough.)
   std::string commandLine = "\"" + hostExecutablePath_ + "\"";
-  commandLine += " --url \"" + snapshot.url + "\"";
-  commandLine += " --width " + std::to_string(snapshot.width);
-  commandLine += " --height " + std::to_string(snapshot.height);
-  commandLine += " --core-pid " + std::to_string(currentPid());
-  commandLine += " --ordinal " + std::to_string(snapshot.ordinal);
-  commandLine += " --generation " + std::to_string(snapshot.ringGeneration);
-  commandLine += " --adapter-luid " + std::to_string(snapshot.adapterLuidHigh) + ":" +
-                 std::to_string(snapshot.adapterLuidLow);
+  for (const auto& argument : browserHostArguments(launch)) commandLine += " \"" + argument + "\"";
 
   STARTUPINFOA startupInfo{};
   startupInfo.cb = sizeof(startupInfo);

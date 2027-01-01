@@ -203,6 +203,8 @@ add_library(corevideo_native
   src/modules/BrowserSourceHostAdapter.cpp
   src/ograf/OgrafSchema.cpp
   src/ograf/OgrafCatalog.cpp
+  src/ograf/OgrafController.cpp
+  src/ograf/OgrafCorePipe.cpp
   src/compositor/CompositorOverlayRaster.cpp
   src/compositor/OutputWatermark.cpp
   src/modules/IsoOutputWatermark.cpp
@@ -1202,6 +1204,8 @@ if(BUILD_TESTING)
     tests/OgrafCatalogTest.cpp
     tests/OgrafFramingTest.cpp
     tests/OgrafSchemeTest.cpp
+    tests/OgrafControllerTest.cpp
+    tests/OgrafCorePipeTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp
