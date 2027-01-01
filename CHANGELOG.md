@@ -6,6 +6,11 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **OGraf graphics** (Windows): add a folder of OGraf packages and control them through the control API;
+  they play at 60 fps above CVP's own graphics.
+
 ### Security
 
 - **Stream keys and SRT passphrases are masked.** The RTMP stream key and the SRT passphrase in

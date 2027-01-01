@@ -31,6 +31,16 @@ string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEBCAM_FRAMER_BYTES "${WEBCAM
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/WebcamFramerAsset.h"
   "#pragma once\nstatic constexpr unsigned char webcamFramerPng[] = {${WEBCAM_FRAMER_BYTES}};\n")
 
+# OGraf lane 2: the vendored OGraf v1 JSON Schemas (third_party/ograf), embedded
+# for src/ograf/OgrafSchema.cpp.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoreVideoEmbed.cmake")
+file(GLOB_RECURSE COREVIDEO_OGRAF_SCHEMA_FILES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ograf/v1/json-schemas/*.json")
+cvp_embed_files(OUT "${CMAKE_CURRENT_BINARY_DIR}/generated/OgrafSchemaFiles.generated.h"
+  NAMESPACE corevideo::ograf::generated_schema ARRAY kOgrafSchemaFiles
+  BASE "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ograf/v1/json-schemas"
+  FILES ${COREVIDEO_OGRAF_SCHEMA_FILES})
+
 set(VOLT_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/../native-shell/CoreVideoPro.WinUI/Assets/StoreLogo.png")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VOLT_LOGO}")
 file(READ "${VOLT_LOGO}" VOLT_LOGO_HEX HEX)
@@ -191,6 +201,11 @@ add_library(corevideo_native
   src/modules/AsyncAudioMonitorOutput.cpp
   src/modules/OutputDestinationSupervisor.cpp
   src/modules/BrowserSourceHostAdapter.cpp
+  src/ograf/OgrafSchema.cpp
+  src/ograf/OgrafCatalog.cpp
+  src/ograf/OgrafController.cpp
+  src/ograf/OgrafCorePipe.cpp
+  src/ograf/OgrafMediaTranscode.cpp
   src/compositor/CompositorOverlayRaster.cpp
   src/compositor/OutputWatermark.cpp
   src/modules/IsoOutputWatermark.cpp
@@ -659,6 +674,8 @@ if(COREVIDEO_WITH_BROWSER_HOST AND NOT APPLE)
     browser-host/cef/CefHostApp.cpp
     browser-host/cef/ControlPipe.cpp
     browser-host/cef/FrameRingWriter.cpp
+    browser-host/cef/OgrafChannel.cpp
+    browser-host/cef/OgrafScheme.cpp
     browser-host/cef/OsrClient.cpp)
   if(COREVIDEO_BROWSER_HOST_SANDBOX)
     add_library(corevideo-browser-host SHARED ${cvp_browser_host_sources})
@@ -667,8 +684,14 @@ if(COREVIDEO_WITH_BROWSER_HOST AND NOT APPLE)
     add_executable(corevideo-browser-host ${cvp_browser_host_sources})
   endif()
   set_target_properties(corevideo-browser-host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-  target_include_directories(corevideo-browser-host PRIVATE src browser-host)
+  target_include_directories(corevideo-browser-host PRIVATE src browser-host "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_definitions(corevideo-browser-host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  # OGraf lane 2 Task 4: the harness page the host serves to OGraf targets.
+  cvp_embed_files(OUT "${CMAKE_CURRENT_BINARY_DIR}/generated/OgrafHarnessAssets.generated.h"
+    NAMESPACE corevideo::browserhost::generated_harness ARRAY kOgrafHarnessAssets
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/browser-host/ograf"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/browser-host/ograf/harness.html"
+          "${CMAKE_CURRENT_SOURCE_DIR}/browser-host/ograf/harness.mjs")
   target_link_libraries(corevideo-browser-host PRIVATE cvp_cef d3d11 dxgi user32 shell32)
   if(CMAKE_VERSION VERSION_LESS 3.26)
     set(cvp_cef_copy copy_directory)
@@ -1178,6 +1201,15 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/BrowserFrameRingTest.cpp
     tests/BrowserRingAdapterTest.cpp
+    tests/OgrafSchemaTest.cpp
+    tests/OgrafCatalogTest.cpp
+    tests/OgrafFramingTest.cpp
+    tests/OgrafSchemeTest.cpp
+    tests/OgrafControllerTest.cpp
+    tests/OgrafCorePipeTest.cpp
+    tests/OgrafLayersTest.cpp
+    tests/MediaCoreOgrafTest.cpp
+    tests/OgrafMediaTranscodeTest.cpp
     tests/AudioMasteringTest.cpp
     tests/AudioPflMeterTest.cpp
     tests/AudioReturnBusTest.cpp

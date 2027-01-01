@@ -42,6 +42,8 @@
 #include "cef/FrameRingWriter.h"
 #include "cef/HostExit.h"
 #include "cef/HostOptions.h"
+#include "cef/OgrafChannel.h"
+#include "cef/OgrafScheme.h"
 #include "cef/OsrClient.h"
 #include "cef/ProfileKey.h"
 #include "cef/UiTask.h"
@@ -66,6 +68,7 @@ static_assert(cvp::kExitProfileFolderRefused == corevideo::modules::kBrowserHost
 static_assert(cvp::kExitAdapterMismatch == corevideo::modules::kBrowserHostExitAdapterMismatch);
 static_assert(cvp::kExitDeviceRemoved == corevideo::modules::kBrowserHostExitDeviceRemoved);
 static_assert(cvp::kExitGpuLost == corevideo::modules::kBrowserHostExitGpuLost);
+static_assert(cvp::kExitControlPipeLost == corevideo::modules::kBrowserHostExitControlPipeLost);
 
 namespace {
 
@@ -261,9 +264,10 @@ void pruneProfiles(const std::wstring& root) {
   }
 }
 
-std::wstring claimProfileSlot(const std::wstring& root, const std::string& url, HANDLE& slotLock,
+// `key` is the URL's origin key (cef/ProfileKey.h), or an OGraf target's
+// --profile-key ("ograf-program-1"): every target shares one origin.
+std::wstring claimProfileSlot(const std::wstring& root, const std::wstring& key, HANDLE& slotLock,
                               std::string& refusal) {
-  const std::wstring key = cvp::profileKey(url);
   for (int n = 1; n <= kSlotsPerOrigin; ++n) {
     const std::wstring folder = L"cef\\" + key + (n == 1 ? L"" : L"-" + std::to_wstring(n));
     HANDLE lock = CreateMutexW(nullptr, TRUE, slotLockName(root, folder).c_str());
@@ -277,6 +281,25 @@ std::wstring claimProfileSlot(const std::wstring& root, const std::string& url, 
   }
   refusal = std::to_string(kSlotsPerOrigin) + " browser sources from this site are already open; close one first";
   return {};
+}
+
+std::wstring widen(const std::string& value) {
+  if (value.empty()) return {};
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0);
+  std::wstring out(needed > 0 ? static_cast<size_t>(needed) : 0, L'\0');
+  if (needed > 0) MultiByteToWideChar(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), out.data(), needed);
+  return out;
+}
+
+// A harness result body is the JSON object the page posted; it reaches the core
+// as {"op":"result", ...that object}. Anything else is dropped (logged).
+std::string resultFrame(const std::string& body) {
+  const size_t first = body.find_first_not_of(" \t\r\n");
+  const size_t last = body.find_last_not_of(" \t\r\n");
+  if (first == std::string::npos || body[first] != '{' || body[last] != '}') return {};
+  const std::string inner = body.substr(first + 1, last - first - 1);
+  const bool empty = inner.find_first_not_of(" \t\r\n") == std::string::npos;
+  return std::string(R"({"op":"result")") + (empty ? "" : ",") + inner + "}";
 }
 
 int runHost(void* sandboxInfo) {
@@ -298,7 +321,9 @@ int runHost(void* sandboxInfo) {
     std::fprintf(stderr,
                  "usage: corevideo-browser-host --url <u> --width <w> --height <h> --core-pid <pid> --ordinal <n> "
                  "--generation <g> --adapter-luid <high>:<low> "
-                 "[--free-run-fps <f> --dump-bmp <p.bmp> --dump-after-ms <ms> --exit-after-ms <ms>]\n");
+                 "[--free-run-fps <f> --dump-bmp <p.bmp> --dump-after-ms <ms> --exit-after-ms <ms>]\n"
+                 "       corevideo-browser-host --ograf-harness --control-pipe <pipe> --ograf-cache <dir> "
+                 "--profile-key <key> --width <w> --height <h> <frame ring arguments>\n");
     return cvp::kExitStartFailed;
   }
 
@@ -312,7 +337,8 @@ int runHost(void* sandboxInfo) {
   pruneProfiles(root);
   HANDLE slotLock = nullptr;
   std::string slotRefusal;
-  const std::wstring profile = claimProfileSlot(root, options.url, slotLock, slotRefusal);
+  const std::wstring profile = claimProfileSlot(
+      root, options.ografHarness ? widen(options.profileKey) : cvp::profileKey(options.url), slotLock, slotRefusal);
   if (profile.empty()) {
     std::fprintf(stderr, "[browser-host] FATAL %s\n", slotRefusal.c_str());
     return cvp::kExitStartFailed;
@@ -329,6 +355,22 @@ int runHost(void* sandboxInfo) {
   const auto exitShared = std::make_shared<cvp::HostExit>();
   cvp::HostExit& exit = *exitShared;
   int code = 0;
+  // OGraf harness mode: the core's control pipe, opened before CEF starts (a
+  // missing pipe is exit 10 at once). Its reader starts once the client exists.
+  CefRefPtr<cvp::OsrClient> channelClient;
+  std::unique_ptr<cvp::OgrafChannel> channel;
+  if (options.ografHarness) {
+    channel = std::make_unique<cvp::OgrafChannel>(exitShared, widen(options.controlPipe),
+                                                  [&channelClient](std::string json) {
+                                                    if (channelClient) channelClient->deliverToHarness(std::move(json));
+                                                  });
+    std::string channelError;
+    if (!channel->connect(channelError)) {
+      std::fprintf(stderr, "[browser-host] FATAL %s\n", channelError.c_str());
+      CloseHandle(slotLock);
+      return cvp::kExitControlPipeLost;
+    }
+  }
   {
     cvp::FrameRingWriter writer(options, exit);
     std::string error;
@@ -339,7 +381,8 @@ int runHost(void* sandboxInfo) {
     }
 
     CefRefPtr<cvp::CefHostApp> app(new cvp::CefHostApp(
-        writer.adapter(), [&writer](const std::string& type) { writer.onChildProcessLaunch(type); }));
+        writer.adapter(), [&writer](const std::string& type) { writer.onChildProcessLaunch(type); },
+        options.ografHarness));
     const CefSettings settings = cvp::CefHostApp::settings(profile, sandboxInfo != nullptr);
     if (!CefInitialize(mainArgs, settings, app.get(), sandboxInfo)) {
       // Not exit 3: the runtime loaded and matched (checkRuntime). This is CEF
@@ -354,7 +397,28 @@ int runHost(void* sandboxInfo) {
                  sandboxInfo != nullptr ? "on" : "OFF", profile.c_str(),
                  cvp::useAdapterLuidSwitchValue(writer.adapter()).c_str());
 
-    CefRefPtr<cvp::OsrClient> client(new cvp::OsrClient(writer, exit, options.width, options.height));
+    if (channel) {
+      cvp::OgrafChannel* pipe = channel.get();
+      const std::filesystem::path cacheRoot(widen(options.ografCache));
+      CefRegisterSchemeHandlerFactory(
+          cvp::OgrafSchemeFactory::kScheme, cvp::OgrafSchemeFactory::kDomain,
+          new cvp::OgrafSchemeFactory(cacheRoot, [pipe](const std::string& path, const std::string& body) {
+            if (path == "/_ready") {
+              pipe->send(R"({"op":"ready"})");
+              return;
+            }
+            const std::string frame = resultFrame(body);
+            if (frame.empty()) {
+              std::fprintf(stderr, "[browser-host] OGraf result dropped: not a JSON object (%zu bytes)\n", body.size());
+              return;
+            }
+            pipe->send(frame);
+          }));
+      std::fprintf(stderr, "[browser-host] OGraf harness, profile key %s, cache %s\n", options.profileKey.c_str(),
+                   options.ografCache.c_str());
+    }
+    CefRefPtr<cvp::OsrClient> client(
+        new cvp::OsrClient(writer, exit, options.width, options.height, options.ografHarness));
     CefWindowInfo windowInfo;
     windowInfo.SetAsWindowless(nullptr);
     windowInfo.shared_texture_enabled = 1;
@@ -374,6 +438,10 @@ int runHost(void* sandboxInfo) {
 
     auto control = std::make_unique<cvp::ControlPipe>(exitShared, [client] { client->reload(); });
     control->start();
+    if (channel) {
+      channelClient = client;
+      channel->start();
+    }
 
     const int64_t start = nowMs();
     bool dumped = options.dumpBmpPath.empty();
@@ -406,6 +474,8 @@ int runHost(void* sandboxInfo) {
       TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     }).detach();
     control.reset();  // disarms the reload callback (it holds the client)
+    if (channel) channel->stop();  // no page delivery after this
+    channelClient = nullptr;
     writer.stop();    // clock stopped, writer callbacks dropped
     client->close();  // also covers a browser still being created (closes in OnAfterCreated)
     if (!client->waitClosed(closeWaitMs)) {

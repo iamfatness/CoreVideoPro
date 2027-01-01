@@ -58,6 +58,7 @@ class CoreStateCapture {
   const modules::PluginHostClient& pluginHostClient_;
   MediaTransports* mediaTransports_;
   modules::BrowserSourceHostAdapter* browserSources_;
+  ograf::OgrafController* ograf_ = nullptr;
   modules::IVirtualCameraPublisher* virtualCamera_;
   modules::ZoomEngineRuntime* zoomEngineRuntime_;
   // The Zoom feed's published state (#1538 phase 2), copied at capture.

@@ -47,6 +47,11 @@
     slot as exactly one missed frame (a NoChange on an animating page that painted again: the core counts it
     Late), and when the animation ends later its NoChange slots must count held ("animation ended"), never
     missed.
+  -Ograf: OGraf lane 2 Task 4. Harness mode (--ograf-harness): this script plays the core end of the framed
+    control pipe (\\.\pipe\CoreVideoPro.ograf.<pid>.<n>.<g>), copies scripts/qa/assets/ograf/counter/ into a
+    revision cache under -Out, waits for the harness's {"op":"ready"}, loads the counter graphic, shows and plays
+    it, and dumps a BMP. Expects load and playAction results 200, 404 for an unknown instance, the counter past
+    frame 60 at the dump, and exit 0 on "quit". Then closes the pipe on a second run and expects exit 10.
   -QuitAtStartup: stdin closed 1..1500 ms after spawn (before and after the browser exists). Each run must
     exit 0 without the shutdown watchdog and leave no CEF subprocess behind.
 
@@ -68,6 +73,7 @@ param(
   [switch]$PaintsStop,
   [switch]$BusyPage,
   [switch]$SkipFrame,
+  [switch]$Ograf,
   [int]$Width = 640,
   [int]$Height = 360
 )
@@ -201,6 +207,41 @@ public static class CvpRing {
 }
 '@
 
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+public static class CvpOgrafPipe {
+  static byte[] ReadExact(Stream s, int n, int timeoutMs) {
+    var buffer = new byte[n]; int got = 0; var clock = System.Diagnostics.Stopwatch.StartNew();
+    while (got < n) {
+      var read = s.ReadAsync(buffer, got, n - got);
+      int left = Math.Max(1, timeoutMs - (int)clock.ElapsedMilliseconds);
+      if (!read.Wait(left)) return null;
+      if (read.Result == 0) return null;
+      got += read.Result;
+    }
+    return buffer;
+  }
+  // One frame (4-byte little-endian length + UTF-8 JSON), or null on timeout / EOF.
+  public static string ReadFrame(Stream s, int timeoutMs) {
+    byte[] header = ReadExact(s, 4, timeoutMs);
+    if (header == null) return null;
+    int length = BitConverter.ToInt32(header, 0);
+    if (length < 0 || length > (1 << 20)) return null;
+    if (length == 0) return "";
+    byte[] body = ReadExact(s, length, timeoutMs);
+    return body == null ? null : Encoding.UTF8.GetString(body);
+  }
+  public static void WriteFrame(Stream s, string json) {
+    byte[] body = Encoding.UTF8.GetBytes(json);
+    s.Write(BitConverter.GetBytes(body.Length), 0, 4);
+    s.Write(body, 0, body.Length);
+    s.Flush();
+  }
+}
+'@
+
 # Runs the host with stdin held open (EOF means quit) and stderr captured. $during runs once, $atMs after start.
 function Invoke-Host([string[]]$arguments, [hashtable]$environment, [int]$timeoutMs, [int]$atMs = 0, [scriptblock]$during = $null) {
   $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -287,7 +328,79 @@ function Get-HostLuid {
 Write-Host "browser-host self-test: $HostPath" -ForegroundColor Cyan
 Write-Host "  evidence + isolated profile: $Out"
 
-if ($LatePaint) {
+if ($Ograf) {
+  Write-Host "[ograf] harness mode: this script plays the core end of the control pipe"
+  $luid = Get-HostLuid
+  if (-not $luid) { Fail 'could not learn the adapter LUID' }
+  else {
+    $revision = '00000000000000c1'
+    $cache = Join-Path $Out 'ograf-cache'
+    $package = Join-Path $cache $revision
+    New-Item -ItemType Directory -Force -Path $package | Out-Null
+    Copy-Item -Path (Join-Path $PSScriptRoot 'assets\ograf\counter\*') -Destination $package -Recurse -Force
+    $ordinal = 6; $generation = Get-Random -Minimum 1000 -Maximum 900000
+    $pipeName = "CoreVideoPro.ograf.$PID.$ordinal.$generation"
+    $server = New-Object System.IO.Pipes.NamedPipeServerStream($pipeName, [System.IO.Pipes.PipeDirection]::InOut, 1,
+      [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
+    $bmp = Join-Path $Out 'ograf.bmp'
+    $arguments = @('--ograf-harness', '--control-pipe', "\\.\pipe\$pipeName", '--ograf-cache', $cache,
+      '--profile-key', 'ograf-selftest', '--width', $Width, '--height', $Height, '--core-pid', $PID, '--ordinal', $ordinal,
+      '--generation', $generation, '--adapter-luid', $luid, '--free-run-fps', '60', '--dump-bmp', $bmp,
+      '--dump-after-ms', '9000', '--exit-after-ms', '40000')
+    $result = Invoke-Host $arguments @{} 60000 100 {
+      param($process)
+      $log = New-Object System.Collections.Generic.List[string]
+      $wait = $server.WaitForConnectionAsync()
+      if (-not $wait.Wait(10000)) { $log.Add('error: the host never connected'); return $log }
+      $log.Add('connected')
+      $ready = [CvpOgrafPipe]::ReadFrame($server, 20000)
+      $log.Add("ready: $ready")
+      $load = @{ op = 'load'; seq = 1; instanceId = 'og-selftest'; moduleUrl = "/r/$revision/graphic.mjs"; data = @{ corner = 'tl' };
+        renderCharacteristics = @{ resolution = @{ width = $Width; height = $Height }; frameRate = 60 }; hidden = $true }
+      [CvpOgrafPipe]::WriteFrame($server, ($load | ConvertTo-Json -Depth 6 -Compress))
+      $log.Add("load: " + [CvpOgrafPipe]::ReadFrame($server, 15000))
+      [CvpOgrafPipe]::WriteFrame($server, '{"op":"show","instanceId":"og-selftest"}')
+      [CvpOgrafPipe]::WriteFrame($server, '{"op":"action","seq":2,"instanceId":"og-selftest","method":"playAction","params":{}}')
+      $log.Add("play: " + [CvpOgrafPipe]::ReadFrame($server, 15000))
+      [CvpOgrafPipe]::WriteFrame($server, '{"op":"action","seq":3,"instanceId":"og-none","method":"playAction","params":{}}')
+      $log.Add("unknown: " + [CvpOgrafPipe]::ReadFrame($server, 15000))
+      Start-Sleep -Seconds 10
+      try { $process.StandardInput.WriteLine('quit') } catch { }
+      $log
+    }
+    $server.Dispose()
+    Set-Content -LiteralPath (Join-Path $Out 'ograf.log') -Value ($result.Stderr + "`n" + ($result.During -join "`n")) -Encoding utf8
+    $during = @($result.During)
+    foreach ($line in $during) { Write-Host "  core end: $line" -ForegroundColor DarkGray }
+    if ($result.ExitCode -eq 0) { Pass 'exit 0 (quit on stdin)' } else { Fail "exit code $($result.ExitCode)" }
+    if (($during | Where-Object { $_ -like 'ready: *"op":"ready"*' })) { Pass 'the harness reported ready' } else { Fail 'no ready frame' }
+    if (($during | Where-Object { $_ -like 'load: *"seq":1*"statusCode":200*' })) { Pass 'load -> 200' } else { Fail 'load did not answer 200' }
+    if (($during | Where-Object { $_ -like 'play: *"seq":2*"statusCode":200*' })) { Pass 'playAction -> 200' } else { Fail 'playAction did not answer 200' }
+    if (($during | Where-Object { $_ -like 'unknown: *"seq":3*"statusCode":404*' })) { Pass 'an unknown instance -> 404' } else { Fail 'an unknown instance did not answer 404' }
+    $counter = if (Test-Path $bmp) { Read-Counter $bmp } else { $null }
+    if ($null -ne $counter -and $counter -ge 60) { Pass "the counter graphic drew frame $counter at the dump" } else { Fail "the dumped counter is '$counter', expected >= 60" }
+
+    Write-Host "[ograf] the core closes the pipe: exit 10"
+    $generation2 = $generation + 1
+    $pipeName2 = "CoreVideoPro.ograf.$PID.$ordinal.$generation2"
+    $server2 = New-Object System.IO.Pipes.NamedPipeServerStream($pipeName2, [System.IO.Pipes.PipeDirection]::InOut, 1,
+      [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
+    $arguments2 = $arguments.Clone()
+    $arguments2[2] = "\\.\pipe\$pipeName2"
+    $arguments2[16] = $generation2
+    $result2 = Invoke-Host $arguments2 @{} 60000 100 {
+      param($process)
+      $wait = $server2.WaitForConnectionAsync()
+      if (-not $wait.Wait(10000)) { return 'error: the host never connected' }
+      [void][CvpOgrafPipe]::ReadFrame($server2, 20000)
+      $server2.Dispose()
+      'closed'
+    }
+    Set-Content -LiteralPath (Join-Path $Out 'ograf-pipe-lost.log') -Value $result2.Stderr -Encoding utf8
+    if ($result2.ExitCode -eq 10) { Pass 'exit 10 when the control pipe closed' } else { Fail "exit code $($result2.ExitCode) after the pipe closed, expected 10" }
+  }
+}
+elseif ($LatePaint) {
   Write-Host "[late paint] page stops at frame 60; paint 60 lands after the core's read (COREVIDEO_BROWSER_TEST_LATE_PAINT=60)"
   $luid = Get-HostLuid
   if (-not $luid) { Fail 'could not learn the adapter LUID' }

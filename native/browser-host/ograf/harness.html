@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>html,body{margin:0;background:transparent;overflow:hidden;width:100%;height:100%}.cvp-ograf-instance{position:absolute;left:0;top:0;width:100%;height:100%}</style>
+</head>
+<body>
+<script type="module">
+import { createHarness, installMediaShim } from './harness.mjs';
+
+installMediaShim(window);
+
+const wrappers = new Map();
+const send = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  .catch(() => {});
+globalThis.cvpOgraf = createHarness({
+  importModule: (url) => import(url),
+  defineElement: (tag, cls) => customElements.define(tag, cls),
+  createElement: (tag) => document.createElement(tag),
+  mount: (id, element, { hidden, z }) => {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'cvp-ograf-instance';
+    wrapper.style.zIndex = String(z);
+    wrapper.style.visibility = hidden ? 'hidden' : 'visible';
+    wrapper.appendChild(element);
+    document.body.appendChild(wrapper);
+    wrappers.set(id, wrapper);
+  },
+  unmount: (id) => { wrappers.get(id)?.remove(); wrappers.delete(id); },
+  setHidden: (id, hidden) => { const wrapper = wrappers.get(id); if (wrapper) wrapper.style.visibility = hidden ? 'hidden' : 'visible'; },
+  post: (result) => send('/_result', result),
+  now: () => performance.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (timer) => clearTimeout(timer),
+});
+send('/_ready', {});
+</script>
+</body>
+</html>

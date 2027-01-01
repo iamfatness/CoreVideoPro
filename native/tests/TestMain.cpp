@@ -55,6 +55,12 @@ int main(int argc, char** argv) {
       _putenv_s("COREVIDEO_MEDIA_CACHE_DIR", (std::string(temp) + "\\corevideo-native-tests-media-cache").c_str());
     }
   }
+  // OGraf lane 2: the revision cache defaults into the app folder too.
+  if (const char* cache = std::getenv("COREVIDEO_OGRAF_CACHE_DIR"); !cache || !*cache) {
+    if (const char* temp = std::getenv("TEMP"); temp && *temp) {
+      _putenv_s("COREVIDEO_OGRAF_CACHE_DIR", (std::string(temp) + "\\corevideo-native-tests-ograf-cache").c_str());
+    }
+  }
 #endif
   const auto environment = [](const char* name) {
     const char* value = std::getenv(name);

@@ -14,6 +14,8 @@
 
 #include "include/cef_client.h"
 
+#include <string>
+
 namespace corevideo::browserhost {
 
 class FrameRingWriter;
@@ -29,7 +31,9 @@ class OsrClient : public CefClient,
                   public CefJSDialogHandler,
                   public CefContextMenuHandler {
  public:
-  OsrClient(FrameRingWriter& writer, HostExit& exit, int width, int height);
+  // `harnessMode` (OGraf lane 2 Task 4): the main frame never leaves the harness
+  // page (OnBeforeBrowse); subresource requests (fonts, data) stay open.
+  OsrClient(FrameRingWriter& writer, HostExit& exit, int width, int height, bool harnessMode = false);
   ~OsrClient() override;
 
   // Any thread.
@@ -45,6 +49,8 @@ class OsrClient : public CefClient,
   bool sendBeginFrame();
   // CEF UI thread: repaint the whole view (after a lost paint).
   void invalidate();
+  // Any thread (harness mode): globalThis.cvpOgraf.receive(<json>) in the page, on the UI thread.
+  void deliverToHarness(std::string json);
 
   // CefClient
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
@@ -74,6 +80,8 @@ class OsrClient : public CefClient,
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override;
 
   // CefRequestHandler
+  bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
+                      bool userGesture, bool isRedirect) override;
   void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int errorCode,
                                  const CefString& errorString) override;
 
@@ -111,6 +119,7 @@ class OsrClient : public CefClient,
   HostExit& exit_;
   const int width_;
   const int height_;
+  const bool harnessMode_;
   CefRefPtr<CefBrowser> browser_;  // CEF UI thread
   bool closeRequested_ = false;    // CEF UI thread
   HANDLE closed_;

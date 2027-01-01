@@ -492,7 +492,7 @@ std::string protocolAudioStatusForDsp(const modules::AudioParticipantMixMetrics&
 }
 CoreStateCapture::CoreStateCapture(const MediaCore& core)
     : origin_(&core), modules_(core.modules_), pluginHostClient_(core.pluginHostClient_),
-      mediaTransports_(core.mediaTransports_.get()), browserSources_(core.browserSources_.get()),
+      mediaTransports_(core.mediaTransports_.get()), browserSources_(core.browserSources_.get()), ograf_(core.ograf_.get()),
       virtualCamera_(core.virtualCamera_.get()), zoomEngineRuntime_(core.zoomEngineRuntime_.get()),
       renderWorkDistribution_(&core.renderWorkDistribution_), renderTimingWindow_(&core.renderTimingWindow_), senderLifecycles_(&core.senderLifecycles_),
       projectionMutex_(&core.snapshotProjectionMutex_) {
@@ -931,6 +931,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"virtualCamera", virtualCameraState()},
       {"captureDevices", captureDevicesState()},
       {"browserSources", browserSourcesState()},
+      {"ograf", ograf_ ? ograf_->snapshotNode() : rpc::Json()},
       {"health", health(observation, engineCapture)},
       {"profile", profile(observation)},
       {"audioMixSession", audioMixSessionState(observation)},

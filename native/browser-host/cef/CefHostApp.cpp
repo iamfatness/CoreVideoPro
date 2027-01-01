@@ -2,6 +2,8 @@
 
 #include "include/cef_command_line.h"
 
+#include <cstdlib>
+
 namespace corevideo::browserhost {
 
 void CefHostApp::OnBeforeCommandLineProcessing(const CefString& processType, CefRefPtr<CefCommandLine> commandLine) {
@@ -9,6 +11,11 @@ void CefHostApp::OnBeforeCommandLineProcessing(const CefString& processType, Cef
   commandLine->AppendSwitch("disable-component-update");
   commandLine->AppendSwitchWithValue("use-adapter-luid", useAdapterLuidSwitchValue(adapter_));
   commandLine->AppendSwitchWithValue("force-device-scale-factor", "1");
+  if (ografHarness_) commandLine->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+  // Test hook (the OGraf MP4 spike, plan Task 7a option c): extra Chromium features.
+  if (const char* features = std::getenv("COREVIDEO_BROWSER_TEST_ENABLE_FEATURES"); features && *features) {
+    commandLine->AppendSwitchWithValue("enable-features", features);
+  }
 }
 
 void CefHostApp::OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> commandLine) {

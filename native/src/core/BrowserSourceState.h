@@ -50,7 +50,10 @@ inline rpc::Json browserSourceJson(const modules::BrowserSourceTelemetry& item) 
 inline rpc::Json browserSourcesJson(const std::vector<modules::BrowserSourceTelemetry>& items) {
   rpc::Json::Array sources;
   sources.reserve(items.size());
-  for (const auto& item : items) sources.emplace_back(browserSourceJson(item));
+  for (const auto& item : items) {
+    if (item.kind == "ograf-target") continue;  // OGraf targets are in the ograf node
+    sources.emplace_back(browserSourceJson(item));
+  }
   return rpc::Json(std::move(sources));
 }
 

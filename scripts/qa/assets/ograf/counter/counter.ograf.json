@@ -1,0 +1,18 @@
+{
+  "$schema": "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json",
+  "id": "io.corevideo.qa.counter",
+  "name": "CVP QA counter",
+  "version": "1",
+  "description": "Draws its frame count as the frame-counter.html code in one corner.",
+  "main": "graphic.mjs",
+  "supportsRealTime": true,
+  "supportsNonRealTime": false,
+  "stepCount": 1,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "corner": { "type": "string", "enum": ["tl", "tr", "bl", "br"], "default": "tl", "gddType": "select",
+                  "gddOptions": { "labels": { "tl": "Top left", "tr": "Top right", "bl": "Bottom left", "br": "Bottom right" } } }
+    }
+  }
+}

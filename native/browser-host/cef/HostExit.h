@@ -28,6 +28,8 @@ inline constexpr int kExitDeviceRemoved = 8;
 // 2 s: in practice Chromium's GPU process ended and the relaunched one never
 // reattached CEF's frame capturer (#1607, cef/PaintLiveness.h).
 inline constexpr int kExitGpuLost = 9;
+// OGraf harness mode: the control pipe to the core closed or broke (lane 2 Task 4).
+inline constexpr int kExitControlPipeLost = 10;
 
 class HostExit {
  public:

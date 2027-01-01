@@ -18,6 +18,7 @@
 #include "modules/BrowserHostExitMessage.h"
 #include "modules/BrowserHostRestartPolicy.h"
 #include "modules/BrowserSourceHostAdapter.h"
+#include "ograf/OgrafCorePipe.h"
 
 #include <cstdlib>
 #include <string>
@@ -1364,6 +1365,62 @@ TEST(BrowserRing, PreSteadyCountingSurvivesAnAbandonReopenOfTheSameGeneration) {
   EXPECT_FALSE(after.steady);
   EXPECT_EQ(after.framesMissed - before.framesMissed, 1);
   EXPECT_EQ(after.framesLate - before.framesLate, 1);
+}
+
+
+// OGraf lane 2 Task 5: an OGraf target is one more host kind on the same ring.
+TEST(BrowserRing, OgrafTargetIsNotEnumeratedAndKeysItsFrames) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  const auto id = rig.adapter->addOgrafTarget("program-1", kSize, kSize, "C:\cvp-test-ograf-cache", error);
+  REQUIRE(id == "ograf:program-1");
+  EXPECT_TRUE(rig.adapter->enumerate().empty());
+  REQUIRE(rig.awaitRingOpen(1));
+  auto ring = rig.ring(1);
+  REQUIRE(ring->fill(1, kBlue));
+  ring->publish(rig.slot, browserring::Outcome::Painted, 1);
+  const auto frames = rig.adapter->pollVideoFrames(1234, rig.slot + 1);
+  ASSERT_EQ(frames.size(), 1u);
+  if (frames.size() == 1u) EXPECT_EQ(frames.front().participantId, "ograf:program-1");
+  const auto stats = rig.telemetry();
+  EXPECT_EQ(stats.kind, "ograf-target");
+  EXPECT_EQ(stats.id, "ograf:program-1");
+  EXPECT_TRUE(rig.adapter->removeOgrafTarget("program-1"));
+  EXPECT_FALSE(rig.adapter->removeOgrafTarget("program-1"));
+}
+
+TEST(BrowserRing, OgrafTargetLaunchCarriesHarnessArguments) {
+  Rig rig;
+  REQUIRE(rig.start());
+  std::string error;
+  REQUIRE(!rig.adapter->addOgrafTarget("program-1", kSize, kSize, "C:\cvp-test-ograf-cache", error).empty());
+  REQUIRE(Rig::await([&] { return rig.launchCount() == 1; }));
+  BrowserHostLaunch launch;
+  {
+    std::lock_guard<std::mutex> lock(rig.mutex);
+    launch = rig.launches.front();
+  }
+  const auto args = corevideo::modules::browserHostArguments(launch);
+  const auto valueOf = [&](const std::string& flag) {
+    for (size_t i = 0; i + 1 < args.size(); ++i)
+      if (args[i] == flag) return args[i + 1];
+    return std::string("<missing>");
+  };
+  EXPECT_TRUE(std::find(args.begin(), args.end(), "--ograf-harness") != args.end());
+  EXPECT_TRUE(std::find(args.begin(), args.end(), "--url") == args.end());
+  EXPECT_EQ(valueOf("--profile-key"), "ograf-program-1");
+  EXPECT_EQ(valueOf("--ograf-cache"), "C:\cvp-test-ograf-cache");
+  EXPECT_EQ(valueOf("--control-pipe"),
+            corevideo::ograf::ografPipeName(launch.corePid, launch.ordinal, launch.generation));
+  EXPECT_EQ(valueOf("--generation"), std::to_string(launch.generation));
+  // A browser source keeps --url and no harness arguments.
+  BrowserHostLaunch page;
+  page.url = "https://example.com/";
+  page.width = page.height = 64;
+  const auto pageArgs = corevideo::modules::browserHostArguments(page);
+  EXPECT_EQ(pageArgs[0], "--url");
+  EXPECT_TRUE(std::find(pageArgs.begin(), pageArgs.end(), "--ograf-harness") == pageArgs.end());
 }
 
 #endif  // Windows D3D11

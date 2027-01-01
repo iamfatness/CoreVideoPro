@@ -97,3 +97,12 @@ TEST(BrowserHostExitMessage, ExitNineNamesTheLostGpuProcessAndRestarts) {
   EXPECT_FALSE(isPermanentBrowserHostExit(corevideo::modules::kBrowserHostExitGpuLost));
   for (const int taken : {1, 2, 3, 4, 5, 6, 7, 8}) EXPECT_NE(corevideo::modules::kBrowserHostExitGpuLost, taken);
 }
+
+// OGraf lane 2 Task 4: an OGraf target host whose control pipe to the core is
+// lost exits 10 and is restarted with backoff.
+TEST(BrowserHostExitMessage, ExitTenNamesTheControlChannelAndRestarts) {
+  EXPECT_EQ(corevideo::modules::kBrowserHostExitControlPipeLost, 10);
+  const auto message = browserHostExitMessage(corevideo::modules::kBrowserHostExitControlPipeLost);
+  EXPECT_EQ(message, std::string("OGraf renderer lost its control channel"));
+  EXPECT_FALSE(isPermanentBrowserHostExit(corevideo::modules::kBrowserHostExitControlPipeLost));
+}

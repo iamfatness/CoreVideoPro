@@ -28,6 +28,8 @@
 //   9  CEF stopped painting: no paint 2 s after asking it to repaint
 //      (Invalidate), in practice a lost Chromium GPU process (#1607,
 //      browser-host/cef/PaintLiveness.h); restart with backoff
+//   10 an OGraf target lost its control pipe to the core (OGraf lane 2 Task 4):
+//      restart with backoff under a new generation and pipe
 // 6 is left unused: the Mac host plan (2026-11-22 phase 4, D12) reserves it.
 //   0x80000003 (STATUS_BREAKPOINT, -2147483645 as an int) is not ours: CEF's
 //      bootstrap (corevideo-browser-host.exe) ends with a FATAL check when
@@ -53,6 +55,8 @@ inline constexpr int kBrowserHostExitDeviceRemoved = 8;
 // request for 2 s (Chromium's GPU process ended; the relaunched one never
 // reattaches CEF's frame capturer). The normal backoff restart heals it.
 inline constexpr int kBrowserHostExitGpuLost = 9;
+// Not permanent (OGraf lane 2): the OGraf target's control pipe closed or broke.
+inline constexpr int kBrowserHostExitControlPipeLost = 10;
 // CEF's fatal check (see above). Not permanent: a crash elsewhere can heal; the
 // restart policy still gives up after 5.
 inline constexpr int kBrowserHostExitCefFatal = static_cast<int>(0x80000003u);
@@ -84,6 +88,9 @@ inline constexpr const char* kBrowserAdapterMismatchMessage = "browser texture a
   }
   if (exitCode == kBrowserHostExitGpuLost) {
     return "Browser stopped painting: Chromium's GPU process was lost; restarting.";
+  }
+  if (exitCode == kBrowserHostExitControlPipeLost) {
+    return "OGraf renderer lost its control channel";
   }
   if (exitCode == kBrowserHostExitCefFatal) {
     return "Browser host stopped at a CEF fatal check (0x80000003): corevideo-browser-host.dll missing "
