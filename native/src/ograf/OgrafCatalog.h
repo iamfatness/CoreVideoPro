@@ -83,11 +83,17 @@ class OgrafCatalog {
   std::optional<Package> resolveForLoad(const std::string& graphicId, const std::string& revision,
                                         const TargetSpec& target, std::string& refusal);
   const std::filesystem::path& cacheRoot() const { return cacheRoot_; }
+  // Task 7b: a revision holding MP4-family media loads only once each file has
+  // its WebM copy; until then resolveForLoad refuses with the transcoder's state
+  // ("preparing media <n>/<m>", "media failed: <reason>"). Not owned.
+  void setMediaTranscoder(class OgrafMediaTranscode* transcoder) { transcoder_ = transcoder; }
 
  private:
   struct Entry;
   void scanEntry(Entry& entry, int64_t nowMs);
   std::optional<Package> fromCache(const std::string& graphicId, const std::string& revision) const;
+  std::optional<Package> mediaGate(std::optional<Package> package, std::string& refusal);
+  class OgrafMediaTranscode* transcoder_ = nullptr;
 
   std::filesystem::path cacheRoot_;
   bool watch_ = true;

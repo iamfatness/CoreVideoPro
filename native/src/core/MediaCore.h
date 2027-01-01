@@ -2,6 +2,7 @@
 #include "ograf/OgrafAdapterHost.h"
 #include "ograf/OgrafCatalog.h"
 #include "ograf/OgrafController.h"
+#include "ograf/OgrafMediaTranscode.h"
 #include "core/ProgramBlackout.h"
 #include "core/ColourSample.h"
 #include "core/ResourceEventStaging.h"
@@ -1623,6 +1624,7 @@ class MediaCore {
   void ensureOgrafTicker();
   void appendOgrafLayers(modules::CompositorRenderPlan& plan, const std::vector<modules::VideoFrame>& videoFrames,
                          const char* kind) const;
+  std::unique_ptr<ograf::OgrafMediaTranscode> ografTranscode_;  // before the catalog (it points here)
   std::shared_ptr<ograf::OgrafCatalog> ografCatalog_;
   std::unique_ptr<ograf::OgrafAdapterHost> ografHost_;
   std::unique_ptr<ograf::OgrafController> ograf_;

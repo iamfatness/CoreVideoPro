@@ -1,6 +1,7 @@
 #include "ograf/OgrafCatalog.h"
 
 #include "modules/Sha256.h"
+#include "ograf/OgrafMediaTranscode.h"
 #include "ograf/OgrafSchema.h"
 
 #include <algorithm>
@@ -550,6 +551,31 @@ std::optional<Package> OgrafCatalog::fromCache(const std::string& graphicId, con
   return package;
 }
 
+std::optional<Package> OgrafCatalog::mediaGate(std::optional<Package> package, std::string& refusal) {
+  if (!package || !transcoder_) return package;
+  std::vector<TranscodeJob> jobs;
+  std::vector<TreeFile> files;
+  std::string walkError;
+  listTree(package->folder, files, walkError, static_cast<size_t>(kOgrafMaxPackageFiles));
+  bool missing = false;
+  for (const auto& file : files) {
+    if (!isOgrafMp4Media(file.path)) continue;
+    fs::path copy = file.path;
+    copy += ".cvp.webm";  // browser-host/cef/OgrafSchemeMap.h kOgrafMediaCopySuffix
+    jobs.push_back(TranscodeJob{file.path, copy});
+    std::error_code ec;
+    missing = missing || !fs::is_regular_file(copy, ec);
+  }
+  if (!missing) return package;
+  std::string state = transcoder_->state(package->revision);
+  if (state.empty()) {
+    transcoder_->enqueue(package->revision, jobs);
+    state = transcoder_->state(package->revision);
+  }
+  refusal = state == "ready" ? "media copy missing" : state;
+  return std::nullopt;
+}
+
 std::optional<Package> OgrafCatalog::resolveForLoad(const std::string& graphicId, const std::string& revision,
                                                     const TargetSpec& target, std::string& refusal) {
   refusal.clear();
@@ -578,7 +604,7 @@ std::optional<Package> OgrafCatalog::resolveForLoad(const std::string& graphicId
   }
   if (!listed) {
     if (!revision.empty()) {
-      if (auto cached = fromCache(graphicId, revision)) return checkManifest(*cached) ? cached : std::nullopt;
+      if (auto cached = fromCache(graphicId, revision)) return checkManifest(*cached) ? mediaGate(cached, refusal) : std::nullopt;
     }
     refusal = "unknown graphic " + graphicId;
     return std::nullopt;
@@ -594,10 +620,10 @@ std::optional<Package> OgrafCatalog::resolveForLoad(const std::string& graphicId
       refusal = "revision " + wanted + " of " + graphicId + " is not available";
       return std::nullopt;
     }
-    return checkManifest(*cached) ? cached : std::nullopt;
+    return checkManifest(*cached) ? mediaGate(cached, refusal) : std::nullopt;
   }
   if (!checkManifest(*listed)) return std::nullopt;
-  if (auto cached = fromCache(graphicId, wanted)) return cached;
+  if (auto cached = fromCache(graphicId, wanted)) return mediaGate(cached, refusal);
   if (sourceState != "ok") {
     refusal = "source unreachable";
     return std::nullopt;
@@ -640,7 +666,7 @@ std::optional<Package> OgrafCatalog::resolveForLoad(const std::string& graphicId
   }
   fs::rename(staging, cacheRoot_ / wanted, ec);
   if (ec) fs::remove_all(staging, ec);  // another load renamed the same revision first
-  if (auto cached = fromCache(graphicId, wanted)) return cached;
+  if (auto cached = fromCache(graphicId, wanted)) return mediaGate(cached, refusal);
   refusal = "revision cache could not be written: " + toUtf8(cacheRoot_);
   return std::nullopt;
 }

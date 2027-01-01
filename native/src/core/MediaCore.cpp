@@ -1,3 +1,4 @@
+#include "modules/OutputFfmpegProcess.h"
 #include "ograf/OgrafLayers.h"
 #include "core/BrowserSourceState.h"
 #include "core/BoundedAsyncLog.h"
@@ -2099,6 +2100,11 @@ void MediaCore::initOgraf() {
 // frame counters, every 250 ms. Started by the first ograf-* request.
 void MediaCore::ensureOgrafTicker() {
   if (ografTicker_.joinable()) return;
+  // Task 7b (made with the first ograf-* request): WebM copies of MP4 media, with the FFmpeg the outputs use.
+  const std::string ffmpeg = modules::resolveOutputFfmpegExecutable("");
+  ografTranscode_ = std::make_unique<ograf::OgrafMediaTranscode>(
+      std::filesystem::path(std::u8string(ffmpeg.begin(), ffmpeg.end())));
+  ografCatalog_->setMediaTranscoder(ografTranscode_.get());
   ografTicker_ = std::thread([this] {
     while (!ografStop_.load()) {
       const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(

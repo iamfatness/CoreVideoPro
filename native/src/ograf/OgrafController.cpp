@@ -262,7 +262,8 @@ CommandResult OgrafController::loadLocked(const std::string& target, const std::
   const auto package = catalog_->resolveForLoad(graphicId, revision, TargetSpec{width_, height_, fps_}, refusal);
   if (!package) {
     const bool unknown = refusal.rfind("unknown graphic", 0) == 0 || refusal.rfind("revision ", 0) == 0;
-    const bool unavailable = refusal == "source unreachable" || refusal.find("changed while loading") != std::string::npos ||
+    const bool unavailable = refusal == "source unreachable" || refusal.rfind("preparing media", 0) == 0 ||
+                             refusal.rfind("media failed", 0) == 0 || refusal == "media copy missing" || refusal.find("changed while loading") != std::string::npos ||
                              refusal.rfind("revision cache", 0) == 0;
     return refused(unknown ? 404 : unavailable ? 503 : 400, refusal);
   }

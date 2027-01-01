@@ -335,3 +335,37 @@ TEST(OgrafCatalog, DefaultCacheRootHonoursTheOverride) {
   _putenv_s("COREVIDEO_APP_DATA_DIR", app.c_str());
 #endif
 }
+
+// OGraf lane 2 Task 7b: a revision holding MP4 media loads once its WebM copies exist.
+#include "ograf/OgrafMediaTranscode.h"
+#include <atomic>
+
+TEST(OgrafCatalog, PreparingRevisionIsRefusedWithProgress) {
+  TempDir temp;
+  writePackage(temp.root / "src" / "m", "io.test.media");
+  writeFile(temp.root / "src" / "m" / "clip.mp4", "mp4");
+  std::atomic<bool> release{false};
+  ograf::OgrafMediaTranscode transcode("ffmpeg.exe", [&](const fs::path&, const std::vector<std::string>& args) {
+    while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::ofstream(args.back()) << "webm";
+    return 0;
+  });
+  ograf::OgrafCatalog catalog(temp.root / "cache", false);
+  catalog.setMediaTranscoder(&transcode);
+  std::string error, refusal;
+  catalog.addSource(temp.root / "src", error);
+  EXPECT_FALSE(catalog.resolveForLoad("io.test.media", "", k1080, refusal).has_value());
+  EXPECT_EQ(refusal, std::string("preparing media 0/1"));
+  release = true;
+  bool loaded = false;
+  for (int i = 0; i < 300 && !loaded; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    loaded = catalog.resolveForLoad("io.test.media", "", k1080, refusal).has_value();
+  }
+  EXPECT_TRUE(loaded) << refusal;
+  const auto package = catalog.resolveForLoad("io.test.media", "", k1080, refusal);
+  ASSERT_TRUE(package.has_value());
+  EXPECT_TRUE(fs::exists(package->folder / "clip.mp4.cvp.webm"));
+  EXPECT_TRUE(fs::exists(package->folder / "clip.mp4"));
+  EXPECT_FALSE(fs::exists(temp.root / "src" / "m" / "clip.mp4.cvp.webm"));  // never the source folder
+}
