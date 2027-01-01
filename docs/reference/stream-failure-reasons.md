@@ -33,6 +33,19 @@ media decoder, and the rule this file already states twice for this very sender:
   tail goes to the process log (`[hls] certificate refused: …`). The code is
   RETRYABLE (not in `isTerminalResultCode`): a renewal or a captive portal can be
   transient, and nothing is uploaded on any attempt.
+  **Windows (#1329, 2027-01):** Windows' FFmpeg cannot be asked to check an HLS
+  origin's certificate (its hls muxer forwards no TLS option and schannel checks
+  nothing by default; confirmed: a self-signed, wrong-name origin took every
+  upload). An https HLS sender on Windows therefore uploads through the core's
+  relay (`modules/HlsUploadRelay.h`): FFmpeg PUTs plain HTTP to a loopback port
+  under a random path token, and the relay forwards each request over WinHTTP,
+  which checks the chain, name and dates against the Windows certificate store
+  (so a company authority installed on the PC is trusted). A refusal happens
+  before any request byte leaves the machine; FFmpeg never learns (it ignores
+  upload errors), so the sender polls the relay and fails the destination with
+  the same code and sentence (without the Mac's "company certificate authority"
+  clause). No relay means the start is refused (`hls-relay-unavailable`), never
+  an unverified upload. The sender publishes `tlsVerification: "verified"`.
 - **THE SECRET IS STRIPPED AT THE SOURCE, not by the snapshot redactor.**
   FFmpeg echoes the FULL output URL, stream key included, and `lastError` reaches
   `/snapshot`, the support bundle and the log. `redactFfmpegDiagnostics` replaces

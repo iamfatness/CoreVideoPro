@@ -10,7 +10,8 @@
 // all three hold: the address is https, it has a CA bundle to verify against,
 // and the ffmpeg it launches lists both options. Otherwise it streams as
 // before and says "unverified" (owner decision: warn meanwhile, never refuse).
-// Pure and platform-neutral: Windows compiles and tests it too.
+// Pure and platform-neutral: Windows compiles and tests it too. Windows checks https
+// HLS through the core's WinHTTP upload relay instead (HlsUploadRelay.h, #1329).
 
 #include <cctype>
 #include <string>

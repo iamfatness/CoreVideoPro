@@ -391,7 +391,7 @@ class Connection {
     } else {
       std::uint64_t remaining = head->contentLength.value_or(0);
       while (remaining > 0) {
-        const std::size_t step = static_cast<std::size_t>((std::min)<std::uint64_t>(remaining, 256 * 1024));
+        const std::size_t step = static_cast<std::size_t>(remaining < 256 * 1024 ? remaining : 256 * 1024);
         std::string data;
         if (!take(step, data)) return abandon();
         if (!write(data.data(), data.size())) return failRequest(GetLastError());

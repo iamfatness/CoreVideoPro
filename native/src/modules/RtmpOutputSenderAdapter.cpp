@@ -286,7 +286,7 @@ constexpr const char* kSystemTlsCaBundle = "/etc/ssl/cert.pem";
 
 // The CA bundle an rtmps:// or https HLS upload verifies against: macOS's roots
 // when present. Windows: none, so nothing here changes a Windows argument
-// string, and an https HLS sender there reports "unverified".
+// string; an https HLS sender there uploads through HlsUploadRelay (#1329).
 std::string systemTlsCaBundle() {
 #if !defined(_WIN32)
   if (std::filesystem::exists(kSystemTlsCaBundle)) return kSystemTlsCaBundle;
