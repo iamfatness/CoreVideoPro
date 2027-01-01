@@ -38,6 +38,11 @@ int semanticLayerDepth(const CompositorRenderPlanLayer& layer) {
   if (layer.programBlackout) {
     return 1000000;
   }
+  // OGraf targets (OGraf lane 2 Task 6, spec §8.3): above every CVP graphic, in
+  // target order, still below Fade to black.
+  if (layer.kind == "ograf") {
+    return 5000 + layer.order;  // ograf/OgrafLayers.h kOgrafLayerDepthBase
+  }
   if (compositorLayerIsLowerThird(layer)) {
     return 3000;
   }

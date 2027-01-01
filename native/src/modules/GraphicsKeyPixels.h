@@ -25,8 +25,10 @@ namespace corevideo::modules {
 // picture", so a legacy overlay without an instance stays Program-only until it
 // is migrated. The rule is deliberately a single predicate so the compositor,
 // the tests and the docs cannot disagree about it.
+// OGraf targets are graphics too (spec §8.3): the NDI graphics key and the rail's
+// key preview carry them.
 [[nodiscard]] inline bool graphicsKeyLayerSelected(const CompositorRenderPlanLayer& layer) {
-  return !layer.graphicsInstanceId.empty() && layer.hasOverlayContent;
+  return (!layer.graphicsInstanceId.empty() && layer.hasOverlayContent) || layer.kind == "ograf";
 }
 
 // ALPHA CONVENTION. The compositor draws graphics with the "over" blend
