@@ -588,10 +588,12 @@
                                          Header="Server URL"
                                          PlaceholderText="rtmps://live.example.com/app"
                                          Text="{x:Bind ViewModel.StreamRtmpServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                <TextBox Grid.Row="1" Grid.ColumnSpan="2"
+                                <PasswordBox Grid.Row="1" Grid.ColumnSpan="2"
                                          Header="Stream key"
+                                         AutomationProperties.Name="Stream key"
                                          PlaceholderText="Paste destination stream key"
-                                         Text="{x:Bind ViewModel.StreamRtmpStreamKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                         PasswordRevealMode="Peek"
+                                         Password="{x:Bind ViewModel.StreamRtmpStreamKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             </Grid>
                             <TextBlock Text="{x:Bind ViewModel.StreamRtmpSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
@@ -685,9 +687,11 @@
                                          Header="Stream ID"
                                          PlaceholderText="Optional receiver routing ID"
                                          Text="{x:Bind ViewModel.StreamSrtStreamId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                <TextBox Grid.Row="4" Grid.ColumnSpan="2"
+                                <PasswordBox Grid.Row="4" Grid.ColumnSpan="2"
                                          Header="Passphrase"
-                                         Text="{x:Bind ViewModel.StreamSrtPassphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                         AutomationProperties.Name="SRT passphrase"
+                                         PasswordRevealMode="Peek"
+                                         Password="{x:Bind ViewModel.StreamSrtPassphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             </Grid>
                             <TextBlock Text="{x:Bind ViewModel.StreamSrtSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
