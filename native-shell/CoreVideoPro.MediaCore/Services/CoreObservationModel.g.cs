@@ -36,6 +36,7 @@ public sealed class CoreObservationModel
     public JsonElement? BreakoutRoomId => Get("breakoutRoomId");
     public JsonElement? BreakoutRoomName => Get("breakoutRoomName");
     public JsonElement? BrowserSources => Get("browserSources");
+    public JsonElement? Ograf => Get("ograf");
     public JsonElement? CaptionTrack => Get("captionTrack");
     public JsonElement? CaptureAudioSources => Get("captureAudioSources");
     public JsonElement? CaptureDevices => Get("captureDevices");
@@ -151,6 +152,7 @@ public sealed class CoreObservationModel
         "breakoutRoomId" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "breakoutRoomName" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "browserSources" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "ograf" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "captionTrack" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "captureAudioSources" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "captureDevices" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
