@@ -288,3 +288,34 @@ test('instances stack newest on top', async () => {
   const z = ['og-1', 'og-2', 'og-3'].map((id) => mounted.get(id).z);
   assert.ok(z[0] < z[1] && z[1] < z[2], `z ${z}`);
 });
+
+// Task 7b: MP4 inside graphics plays from the cached WebM copy.
+import { installMediaShim, rewriteSourceType, isMp4Type } from './harness.mjs';
+
+test('mp4 types are recognised and source type video/mp4 is rewritten before selection', () => {
+  assert.equal(isMp4Type('video/mp4; codecs="avc1.64002a"'), true);
+  assert.equal(isMp4Type('audio/mp4'), true);
+  assert.equal(isMp4Type('audio/aac'), true);
+  assert.equal(isMp4Type('video/quicktime'), true);
+  assert.equal(isMp4Type('video/webm'), false);
+  const attrs = { type: 'video/mp4' };
+  const el = { tagName: 'SOURCE', getAttribute: (k) => attrs[k] ?? null, setAttribute: (k, v) => { attrs[k] = v; } };
+  rewriteSourceType(el);
+  assert.equal(attrs.type, 'video/webm');
+  attrs.type = 'audio/mp4';
+  rewriteSourceType(el);
+  assert.equal(attrs.type, 'audio/webm');
+});
+
+test('canPlayType answers mp4 and a graphic that opens MediaSource for mp4 is refused', () => {
+  class Media { canPlayType(t) { return t === 'video/webm' ? 'probably' : ''; } }
+  class MSE { static isTypeSupported(t) { return true; } addSourceBuffer(t) { return { t }; } }
+  const win = { HTMLMediaElement: Media, MediaSource: MSE };
+  installMediaShim(win);
+  assert.equal(new Media().canPlayType('video/mp4; codecs="avc1.64002a"'), 'probably');
+  assert.equal(new Media().canPlayType('video/webm'), 'probably');
+  assert.equal(MSE.isTypeSupported('video/mp4; codecs="avc1.64002a"'), false);
+  assert.equal(MSE.isTypeSupported('video/webm; codecs="vp9"'), true);
+  assert.throws(() => new MSE().addSourceBuffer('video/mp4; codecs="avc1.64002a"'), /MSE MP4 is not supported/);
+  assert.deepEqual(new MSE().addSourceBuffer('video/webm'), { t: 'video/webm' });
+});

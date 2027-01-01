@@ -6,7 +6,9 @@
 </head>
 <body>
 <script type="module">
-import { createHarness } from './harness.mjs';
+import { createHarness, installMediaShim } from './harness.mjs';
+
+installMediaShim(window);
 
 const wrappers = new Map();
 const send = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })

@@ -201,3 +201,56 @@ export function createHarness(deps) {
     },
   };
 }
+
+// OGraf lane 2 Task 7b: MP4 media inside graphics. The package cache holds a
+// WebM (AV1/VP9 + Opus) copy of each MP4 and the scheme handler serves it for
+// the original path, so the page only has to stop refusing the MP4 types.
+// MSE cannot be served that way (the page appends fragmented MP4 itself): it is
+// refused loudly, and the graphic's load or action fails with that reason.
+const MP4_TYPE = /^\s*(video\/(mp4|x-m4v|quicktime)|audio\/(mp4|x-m4a|aac))\b/i;
+
+export function isMp4Type(type) {
+  return MP4_TYPE.test(String(type ?? ''));
+}
+
+export function rewriteSourceType(element) {
+  const type = element?.getAttribute?.('type');
+  if (!isMp4Type(type)) return;
+  element.setAttribute('type', /^\s*audio\//i.test(type) ? 'audio/webm' : 'video/webm');
+}
+
+export function installMediaShim(win) {
+  const media = win.HTMLMediaElement?.prototype;
+  if (media && !media.__cvpOgrafShim) {
+    const canPlayType = media.canPlayType;
+    media.canPlayType = function cvpCanPlayType(type) {
+      return isMp4Type(type) ? 'probably' : canPlayType.call(this, type);
+    };
+    media.__cvpOgrafShim = true;
+  }
+  const MSE = win.MediaSource;
+  if (MSE && !MSE.__cvpOgrafShim) {
+    const isTypeSupported = MSE.isTypeSupported.bind(MSE);
+    MSE.isTypeSupported = (type) => (isMp4Type(type) ? false : isTypeSupported(type));
+    const addSourceBuffer = MSE.prototype.addSourceBuffer;
+    MSE.prototype.addSourceBuffer = function cvpAddSourceBuffer(type) {
+      if (isMp4Type(type)) throw new Error('MSE MP4 is not supported');
+      return addSourceBuffer.call(this, type);
+    };
+    MSE.__cvpOgrafShim = true;
+  }
+  // <source type="video/mp4"> in markup a graphic adds: rewritten as it is
+  // inserted, before the media element runs its source selection.
+  if (win.MutationObserver && win.document) {
+    const observer = new win.MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'attributes' && record.target?.tagName === 'SOURCE') rewriteSourceType(record.target);
+        for (const node of record.addedNodes ?? []) {
+          if (node.tagName === 'SOURCE') rewriteSourceType(node);
+          node.querySelectorAll?.('source').forEach(rewriteSourceType);
+        }
+      }
+    });
+    observer.observe(win.document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['type'] });
+  }
+}

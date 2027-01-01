@@ -80,3 +80,20 @@ TEST(OgrafScheme, MimeTypesForModulesAndMedia) {
   EXPECT_EQ(bh::schemeMimeType("x/a.woff2"), std::string("font/woff2"));
   EXPECT_EQ(bh::schemeMimeType("x/a.unknownext"), std::string("application/octet-stream"));
 }
+
+// OGraf lane 2 Task 7b: an MP4 in a package plays from its cached WebM copy.
+TEST(OgrafScheme, ServesTheWebmCopyForTheMp4PathWithItsType) {
+  SchemeCache cache;
+  namespace bh = corevideo::browserhost;
+  const auto revision = cache.root / "0123456789abcdef";
+  std::ofstream(revision / "clip.mp4") << "mp4";
+  // No copy yet: the original is served (and will not play; the catalog holds the load back meanwhile).
+  auto mapped = bh::mapSchemeRequest(cache.root, "/r/0123456789abcdef/clip.mp4");
+  ASSERT_TRUE(mapped.has_value());
+  EXPECT_EQ(mapped->filename().string(), std::string("clip.mp4"));
+  std::ofstream(revision / ("clip.mp4" + std::string(bh::kOgrafMediaCopySuffix))) << "webm";
+  mapped = bh::mapSchemeRequest(cache.root, "/r/0123456789abcdef/clip.mp4");
+  ASSERT_TRUE(mapped.has_value());
+  EXPECT_EQ(mapped->filename().string(), std::string("clip.mp4") + bh::kOgrafMediaCopySuffix);
+  EXPECT_EQ(bh::schemeMimeType(mapped->generic_string()), std::string("video/webm"));
+}

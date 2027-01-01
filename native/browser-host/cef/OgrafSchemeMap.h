@@ -16,6 +16,11 @@
 
 namespace corevideo::browserhost {
 
+// OGraf lane 2 Task 7b: the catalog writes a WebM (AV1/VP9 + Opus) copy of each
+// MP4-family file beside it in the revision cache; a request for the original
+// is served that copy.
+inline constexpr const char* kOgrafMediaCopySuffix = ".cvp.webm";
+
 namespace ografscheme {
 
 inline bool isRevisionKey(std::string_view text) {
@@ -76,6 +81,9 @@ inline std::optional<std::filesystem::path> mapSchemeRequest(const std::filesyst
     path /= std::filesystem::path(std::u8string(segments[i].begin(), segments[i].end()));
   }
   if (!std::filesystem::is_regular_file(path, ec)) return std::nullopt;
+  std::filesystem::path copy = path;
+  copy += kOgrafMediaCopySuffix;
+  if (std::filesystem::is_regular_file(copy, ec)) return copy;
   return path;
 }
 
