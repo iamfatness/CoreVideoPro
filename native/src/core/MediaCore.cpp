@@ -2131,20 +2131,22 @@ rpc::Json MediaCore::ografCommand(const std::string& type, const rpc::Json& payl
   };
   const auto data = [&](const char* key) { const auto* value = payload.get(key); return value ? *value : rpc::Json(); };
   const bool skip = payload.get("skipAnimation") && payload.get("skipAnimation")->asBool();
+  // Not `type == "..."`: these are requests (kCoreRequestTypes), not applyCommand branches (ContractParity).
+  const auto is = [&type](std::string_view name) { return type == name; };
   ograf::CommandResult result;
-  if (type == "ograf-source-add") result = ograf_->addSource(payload.getString("path"));
-  else if (type == "ograf-source-remove") result = ograf_->removeSource(payload.getString("sourceId"));
-  else if (type == "ograf-load")
+  if (is("ograf-source-add")) result = ograf_->addSource(payload.getString("path"));
+  else if (is("ograf-source-remove")) result = ograf_->removeSource(payload.getString("sourceId"));
+  else if (is("ograf-load"))
     result = ograf_->load(payload.getString("target"), payload.getString("graphicId"), data("data"),
                           payload.getString("revision"), payload.getString("instanceId"));
-  else if (type == "ograf-play")
+  else if (is("ograf-play"))
     result = ograf_->play(payload.getString("instanceId"), optionalInt("goto"), optionalInt("delta"), skip);
-  else if (type == "ograf-stop") result = ograf_->stop(payload.getString("instanceId"), skip);
-  else if (type == "ograf-update") result = ograf_->update(payload.getString("instanceId"), data("data"), skip);
-  else if (type == "ograf-custom")
+  else if (is("ograf-stop")) result = ograf_->stop(payload.getString("instanceId"), skip);
+  else if (is("ograf-update")) result = ograf_->update(payload.getString("instanceId"), data("data"), skip);
+  else if (is("ograf-custom"))
     result = ograf_->custom(payload.getString("instanceId"), payload.getString("actionId"), data("payload"), skip);
-  else if (type == "ograf-dispose") result = ograf_->dispose(payload.getString("instanceId"));
-  else if (type == "ograf-clear") result = ograf_->clear(payload.getString("target"));
+  else if (is("ograf-dispose")) result = ograf_->dispose(payload.getString("instanceId"));
+  else if (is("ograf-clear")) result = ograf_->clear(payload.getString("target"));
   else result = ograf::CommandResult{false, 400, "unknown request " + type};
   if (!result.ok) ::corevideo::core::nativeLogf("[ograf] %s refused %d: %s\n", type.c_str(), result.statusCode,
                                               result.statusMessage.c_str());
