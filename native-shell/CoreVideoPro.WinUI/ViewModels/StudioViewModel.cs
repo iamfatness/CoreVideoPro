@@ -1891,23 +1891,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         new() { Value = "3840x2160", Label = "3840x2160 (4K)" }
     ];
 
-    public IReadOnlyList<RouteSelectOption> OutputFpsOptions => OutputFpsChoices;
+    public IReadOnlyList<RouteSelectOption> OutputFpsOptions => OutputFrameRates.Choices;
 
-    internal static IReadOnlyList<RouteSelectOption> OutputFpsChoices { get; } =
-    [
-        new() { Value = "24", Label = "24 fps" },
-        new() { Value = "30", Label = "30 fps" },
-        new() { Value = "60", Label = "60 fps" }
-    ];
+    private static int NormalizeOutputFps(int fps) => OutputFrameRates.Normalize(fps);
 
-    // #1310: Program runs on a 60 Hz clock, so a 50 fps output took five of every
-    // six pictures (uneven motion, not a 50 Hz output). 50 is not offered until a
-    // real 50 Hz Program clock exists (the Mac's ruling, 2026-12-03); a saved or
-    // requested 50 becomes 60, the rate those outputs actually ran at.
-    internal static int NormalizeOutputFps(int fps) => fps == 50 ? 60 : fps;
-
-    internal static string? NormalizeOutputFps(string? fps) =>
-        int.TryParse(fps, out var value) && value == 50 ? "60" : fps;
+    private static string? NormalizeOutputFps(string? fps) => OutputFrameRates.Normalize(fps);
 
     public IReadOnlyList<RouteSelectOption> VideoCodecOptions { get; } =
     [

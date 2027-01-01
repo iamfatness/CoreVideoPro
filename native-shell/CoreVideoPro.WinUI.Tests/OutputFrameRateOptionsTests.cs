@@ -11,7 +11,7 @@ public sealed class OutputFrameRateOptionsTests
     [Fact]
     public void FiftyIsNotOfferedForAnyOutput()
     {
-        var values = StudioViewModel.OutputFpsChoices.Select(option => option.Value).ToArray();
+        var values = OutputFrameRates.Choices.Select(option => option.Value).ToArray();
         Assert.DoesNotContain("50", values);
         Assert.Equal(new[] { "24", "30", "60" }, values);
     }
@@ -24,13 +24,13 @@ public sealed class OutputFrameRateOptionsTests
     [InlineData(null, null)]
     public void ASavedFiftyLoadsAsTheSixtyItActuallyRanAt(string? saved, string? expected)
     {
-        Assert.Equal(expected, StudioViewModel.NormalizeOutputFps(saved));
+        Assert.Equal(expected, OutputFrameRates.Normalize(saved));
     }
 
     [Fact]
     public void ARequestedFiftyIsSixtyOnTheWire()
     {
-        Assert.Equal(60, StudioViewModel.NormalizeOutputFps(50));
-        Assert.Equal(30, StudioViewModel.NormalizeOutputFps(30));
+        Assert.Equal(60, OutputFrameRates.Normalize(50));
+        Assert.Equal(30, OutputFrameRates.Normalize(30));
     }
 }
