@@ -343,3 +343,17 @@ single truth (§8.4).
 2. **OGraf renderer and core commands.** §8.3 to §8.5. Acceptance §9.2.
 3. **Both control surfaces.** §8.6 rail rows and §8.7 Server API.
 4. **Release packaging.** Size gate, update runbook. Acceptance §9.5.
+
+## Addendum: owner rulings, 2027-01-01
+
+From the lanes 2–4 plan's questions (`docs/superpowers/plans/2027-01-01-ograf-lanes-2-4.md`):
+- **Package sources:** a folder or a network share only (§6, §8.3).
+- **Acceptance (§9.2):** EBU's samples, `ograf-devtool` graphics and CVP's test graphics gate the lane
+  PRs. The customer's packages gate the 1.7.0 release.
+- **Targets:** 4 Program + 4 Preview stays (§8.3).
+- **Server API on the LAN:** needs `COREVIDEO_CONTROL_TOKEN`, like the rest of the control API (§8.7).
+- **MP4 inside graphics is required.** This replaces two §3 non-goals for OGraf targets: proprietary
+  codecs and graphics audio. The path is chosen by the plan's spike (Task 7a). Graphics audio reaches
+  Program through one A1 strip per Program target. Browser sources keep BR-3.
+- **Licence:** OGraf is in every tier and in the trial, with no gate. The trial watermark stays on every
+  output.
