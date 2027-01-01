@@ -765,7 +765,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // tick and re-open the #597 storm through this door. If destinations ever
       // become derived state, this clear() has to become an edge-triggered
       // operator signal, not a per-sync observation.
-      restartFloor_.clear();
+      clearRestartFloor();
       backoffProofWritten_ = false;
       startRefusedInadmissible_ = false;  // Stream off/on re-evaluates the refusal
       // #597 Lever A: A STOPPED DESTINATION HAS NO QUEUE. observeStreamBackpressure()
@@ -968,8 +968,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // this frame, so letting a preview-sized frame through here is what
     // restarted the encoder mid-stream.
     if (!videoSourceUsable(*frame)) {
-      sender_.status = hasWrittenVideo_ ? "live" : "starting";
-      sender_.destinationHealth = hasWrittenVideo_ ? "ok" : "starting";
+      const bool live = deliveringLive(elapsedMs);
+      sender_.status = live ? "live" : "starting";
+      sender_.destinationHealth = live ? "ok" : "starting";
       sender_.lastResultCode = "awaiting-full-res-frame";
       appendSendProof(frame, "awaiting-full-res-frame");
       return snapshot();
@@ -987,9 +988,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // per backoff WINDOW: the latch is cleared wherever the floor state can
       // next change (a real open, a fresh failure, or a clear), so every
       // distinct window still gets its line.
-      const bool servingBackoff = sender_.lastResultCode == "ffmpeg-retry-backoff";
+      // #1316: a spent ladder is latched the same way, once.
+      const bool servingBackoff = sender_.lastResultCode == "ffmpeg-retry-backoff" ||
+                                  sender_.lastResultCode == kAdapterRetriesExhaustedCode;
       if (!startRefusedInadmissible_ && !(servingBackoff && backoffProofWritten_)) {
-        appendSendProof(frame, servingBackoff ? "ffmpeg-retry-backoff" : "ffmpeg-start-failed");
+        appendSendProof(frame, servingBackoff ? sender_.lastResultCode : std::string("ffmpeg-start-failed"));
       }
       backoffProofWritten_ = servingBackoff;
       return snapshot();
@@ -1024,12 +1027,13 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // over that slot. It is a held frame on this output, counted.
       if (frame->programBufferHeld && !useGpuDirect_) ++sender_.programHeldFrames;
       else if (!useTickGrid) ++sender_.framesPacerRejected;
-      sender_.status = hasWrittenVideo_ ? "live" : "starting";
+      const bool live = deliveringLive(elapsedMs);
+      sender_.status = live ? "live" : "starting";
       sender_.warning.clear();
       sender_.runtimeDetail = runtimeDetail_;
       sender_.audioChannels = activeAudioPresent_ ? activeAudioChannels_ : 0;
       sender_.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 0;
-      sender_.destinationHealth = hasWrittenVideo_ ? "ok" : "starting";
+      sender_.destinationHealth = live ? "ok" : "starting";
       sender_.lastResultCode = hasWrittenVideo_ ? "encoder-input-accepted" : "waiting-for-frame";
       applyEncodedPictureVerdict(elapsedMs);
       return snapshot();
@@ -1084,7 +1088,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       // Carry FFmpeg's own reason. Without it this sentence is undiagnosable and
       // reads to an operator as a credential problem (2026-09-12).
       const auto stderrTail = ffmpegStderrTail();
-      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
+      auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
+      // #1316: FFmpeg never opened its output - the far end refused the
+      // connection (a YouTube key it rejects, nothing listening, no route).
+      // Lead with THAT, not with the stdin pipe that broke because of it.
+      if (!protocol_.isHls && !invalidTiming && !queueOverflow && ffmpegRefusedOutputOpen(stderrTail)) {
+        sender_.lastResultCode = "destination-refused";
+        detailedFailure = describeFfmpegSenderFailure(destinationRefusedSentence(protocol_.destination), stderrTail);
+      }
       sender_.warning = detailedFailure;
       // A refused https certificate (security review item 1): its own code and
       // a plain sentence; ffmpeg's raw (redacted) words go to the log only. The
@@ -1103,7 +1114,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
 
     hasWrittenVideo_ = true;
-    sender_.status = "live";
+    // #759: accepted into FFmpeg's input pipe is not live. "live" waits for
+    // FFmpeg to report its output open (deliveringLive); until then the
+    // destination is still connecting and says so.
+    const bool live = deliveringLive(elapsedMs);
+    sender_.status = live ? "live" : "starting";
     sender_.warning.clear();
     sender_.runtimeDetail = runtimeDetail_;
     sender_.lastFrameNumber = frame->frameNumber;
@@ -1115,7 +1130,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.bytesSent = stdinBytesWritten_.load(std::memory_order_relaxed);
     sender_.audioChannels = activeAudioPresent_ ? activeAudioChannels_ : 0;
     sender_.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 0;
-    sender_.destinationHealth = "ok";
+    sender_.destinationHealth = live ? "ok" : "starting";
     sender_.lastResultCode = "encoder-input-accepted";
     // NOT clear(): a single accepted frame is a launch, not a healthy run. The
     // budget comes back only after kHealthyRunMs of this run accepting output —
@@ -1157,13 +1172,54 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     return reopen(destination, elapsedMs, reason, /*clearRestartFloor=*/false);
   }
 
+  // #759: true once this run has written video AND FFmpeg has reported its
+  // output open (its first -stats progress line: FFmpeg opens every output -
+  // the RTMP/SRT connect, an SRT listener's caller - before it muxes a frame).
+  // Until then frames can sit in the stdin pipe of an FFmpeg that is still
+  // connecting, or that is about to be refused. Reads the stderr file at most
+  // every 200 ms and only until the output is open; never per frame after.
+  bool deliveringLive(double elapsedMs) {
+    bool open = transportOpen_.load(std::memory_order_relaxed);
+    if (!open && ffmpegRunning_ && !ffmpegStderrPath_.empty() &&
+        (transportOpenCheckedAtMs_ < 0 || elapsedMs - transportOpenCheckedAtMs_ >= 200.0)) {
+      transportOpenCheckedAtMs_ = elapsedMs;
+      if (ffmpegStderrShowsProgress(ffmpegStderrRecentBytes(1024))) {
+        open = true;
+        transportOpen_.store(true, std::memory_order_relaxed);
+        ::corevideo::core::nativeLogf("[stream-connect] destination=%s output open after %.0f ms\n",
+                                     protocol_.destination.c_str(), elapsedMs - sender_.startedAtMs);
+      }
+    }
+    sender_.transportOpen = open;
+    return hasWrittenVideo_ && open;
+  }
+
+  // The last `bytes` of FFmpeg's stderr file, raw (no redaction: parsed here,
+  // never published or logged).
+  std::string ffmpegStderrRecentBytes(std::uintmax_t bytes) const {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(ffmpegStderrPath_, ec);
+    if (ec || size == 0) return {};
+    std::ifstream in(ffmpegStderrPath_, std::ios::binary);
+    if (!in) return {};
+    if (size > bytes) in.seekg(static_cast<std::streamoff>(size - bytes), std::ios::beg);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  }
+
+  // Every clear of the floor (operator stop/start, recover, settings apply, an
+  // inadmissible start) also retires its give-up sentence (#1316).
+  void clearRestartFloor() {
+    restartFloor_.clear();
+    retriesExhaustedSentence_.clear();
+  }
+
   OutputSenderSession reopen(const std::string& destination, double elapsedMs, const std::string& reason,
-                             bool clearRestartFloor) {
+                             bool clearFloor) {
     if (destination != protocol_.destination) {
       return snapshot();
     }
     stopFfmpegProcess();
-    if (clearRestartFloor) restartFloor_.clear();
+    if (clearFloor) clearRestartFloor();
     // Final-review finding 2: a reopened transport starts from an EMPTY queue,
     // so it must start from an unthrottled policy too. See
     // resetBackpressureForNewRun() for the full reasoning.
@@ -1505,6 +1561,36 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                                  audioBitrateChanged || codecChanged || encoderModeChanged ||
                                  keyframeChanged || rateControlChanged || h264ProfileChanged ||
                                  bFramesChanged || enhancedChanged;
+    // #1316: a new configuration is the operator acting, so it earns a fresh
+    // budget (the house rule: an operator action always clears give-up).
+    if (settingsApplied && restartFloor_.exhausted()) clearRestartFloor();
+    if (!settingsApplied && restartFloor_.exhausted()) {
+      // THE LADDER IS SPENT (#1316). Five runs in a row failed and none ran
+      // healthy for 30 s, so the destination is not coming back on its own:
+      // stop re-opening it, say so once, and leave it failed until the operator
+      // starts the stream again or changes its settings. The previous floor
+      // retried at the top rung forever; a refused YouTube connect was retried
+      // for 15 minutes of the owner's 2026-12-31 show.
+      if (ffmpegRunning_) {
+        stopFfmpegProcess();
+        sender_.stoppedAtMs = elapsedMs;
+      }
+      if (retriesExhaustedSentence_.empty()) {
+        retriesExhaustedSentence_ =
+            (sender_.lastError.empty() ? std::string("The ") + protocol_.destination + " destination kept failing."
+                                       : sender_.lastError) +
+            " Stopped retrying after " + std::to_string(restartFloor_.consecutiveFailures()) +
+            " failed attempts in a row. Stop and start the stream to try again.";
+        ::corevideo::core::nativeLogf("[stream-retry] destination=%s gave up after %d failed attempts\n",
+                                     protocol_.destination.c_str(), restartFloor_.consecutiveFailures());
+      }
+      sender_.status = "failed";
+      sender_.destinationHealth = "failed";
+      sender_.lastResultCode = kAdapterRetriesExhaustedCode;
+      sender_.warning = retriesExhaustedSentence_;
+      sender_.lastError = retriesExhaustedSentence_;
+      return false;
+    }
     if (!settingsApplied && !restartFloor_.mayOpenAt(static_cast<std::int64_t>(elapsedMs))) {
       // A REFUSED REBUILD LEAVES NO LINGERING CHILD (round 2, item 1). Round 0's
       // gate could only be reached with the transport already down, so falling
@@ -1537,13 +1623,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       sender_.lastResultCode = "ffmpeg-retry-backoff";
       // Say what is actually true: not delivering, a retry IS scheduled, and
       // this is rung N of a bounded ladder - not a destination we have given up
-      // on. Give-up is the supervisor's word and reads `supervisor-gave-up`.
-      // NOT "attempt K of 5". The streak CLAMPS at kMaxConsecutiveFailures, so
-      // an "of 5" form publishes "attempt 6 of 5" forever once the ladder tops
-      // out - and it implies a give-up this floor never performs. The floor
-      // retries at the top rung indefinitely; give-up belongs to the supervisor
-      // and has its own word (`supervisor-gave-up`). Say the rung, not a fake
-      // countdown.
+      // on. Give-up has its own code (`ffmpeg-retries-exhausted`, #1316, the
+      // branch above) and the supervisor's (`supervisor-gave-up`).
+      // NOT "attempt K of 5": say the rung, not a countdown.
       sender_.warning = sender_.lastError + " Retry paused for " +
                         std::to_string((std::max)(int64_t{1}, retryMs / 1000 + 1)) +
                         "s (consecutive failures: " +
@@ -1595,7 +1677,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (startRefusedInadmissible_) {
       // A configuration refusal is not a transient failure: leave the named code
       // and sentence standing instead of burying them under ffmpeg-retry-backoff.
-      restartFloor_.clear();
+      clearRestartFloor();
     } else {
       restartFloor_.noteFailure(static_cast<std::int64_t>(elapsedMs));
     }
@@ -1845,6 +1927,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.encodePath.reset();
     resolveHlsTlsVerification();
     startRefusedInadmissible_ = false;
+    // #759: a new FFmpeg has not opened its output yet.
+    transportOpen_.store(false, std::memory_order_relaxed);
+    transportOpenCheckedAtMs_ = -1;
+    sender_.transportOpen = false;
     firstBitstreamToFfmpeg_.store(false, std::memory_order_release);
     muxVideoPayloadBytes_.store(0, std::memory_order_relaxed);
     rawVideoBytesWritten_.store(0, std::memory_order_relaxed);
@@ -3882,6 +3968,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                                                        (protocol_.isSrt ? kSrtStopFlushDeadline : kStopFlushDeadline));
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
+    transportOpen_.store(false, std::memory_order_relaxed);
 #if defined(_WIN32)
     if (ffmpegStopUnconfirmed_ && retireFfmpegChild(ffmpegStopUnconfirmed_)) {
       CloseHandle(ffmpegStopUnconfirmed_);
@@ -4161,6 +4248,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // #597 the restart floor: the house 5/10/20/40/60 s ladder, keyed on the same
   // monotonic `elapsedMs` clock the video pacer already uses.
   TransportRestartFloor restartFloor_;
+  // #759: FFmpeg reported its output open this run (deliveringLive).
+  std::atomic<bool> transportOpen_{false};
+  double transportOpenCheckedAtMs_ = -1;  // sync thread only
+  // #1316: the sentence published once the floor's ladder is spent; cleared with it.
+  std::string retriesExhaustedSentence_;
   // One send-proof line per served backoff WINDOW, not one per program frame.
   bool backoffProofWritten_ = false;
   // Latest real program-audio mix for this tick (interleaved float PCM), and the

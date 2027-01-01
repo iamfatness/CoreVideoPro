@@ -114,6 +114,17 @@ during the finalize window, and a stream that ended without sending media.
   evidence (every healthy destination looks like that for its first moments);
   the supervisor having already failed and restarted it is.
 
+- **Accepted is not connected (#759).** FFmpeg takes frames into its stdin pipe before
+  it has opened its output, so the first accepted frame used to publish `status: live` while
+  the RTMP connect was still in flight, or about to be refused (the owner's 2026-12-31 start
+  read Live for 0.4 s before YouTube refused it). The FFmpeg senders now publish
+  `transportOpen` and read `live` only once FFmpeg has printed its first `-stats` progress
+  line: FFmpeg opens every output (the RTMP/SRT connect, an SRT listener's caller) before its
+  transcode loop, and only that loop prints it (`ffmpegStderrShowsProgress`). Until then the
+  sender says `starting`, and `SenderLifecyclePolicy` keeps a sender whose `transportOpen` is
+  false at `preparing` whatever its counters say. NDI publishes no `transportOpen` and keeps
+  the progress rule.
+
 **Contract:** `starting`/`live` remain in the `OutputLifecycle` enum as the RETIRED names so
 a newer consumer can read an older core; new producers must not emit them. Absent lifecycle
 means UNKNOWN, never healthy. Vocabulary and rules: `contracts/README.md`.

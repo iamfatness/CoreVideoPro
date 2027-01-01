@@ -166,4 +166,41 @@ TEST(FfmpegSenderDiagnostics, TheLoggedInvocationNeverCarriesTheSrtPassphraseOrS
   EXPECT_NE(logged.find("ingest.example.net"), std::string::npos) << logged;
 }
 
+// #1316: the owner's show, 2026-12-31 21:06 (redacted as the sender logs it).
+// FFmpeg probed the core's TS, then YouTube refused the connect.
+constexpr const char* kShowRefusalStderr =
+    "[in#0/mpegts @ 000001ca79e502c0] Stream #0: not enough frames to estimate rate; consider increasing probesize\n"
+    "[out#0/flv @ 000001ca7bded9c0] Error opening output rtmp://a.rtmp.youtube.com/live2/<stream-key>: I/O error\n"
+    "Error opening output file rtmp://a.rtmp.youtube.com/live2/<stream-key>.\n"
+    "Error opening output files: I/O error\n";
+
+// FFmpeg 8's -stats line, as the pinned Windows build writes it (\r-separated).
+constexpr const char* kStatsLine =
+    "frame=   45 fps= 44 q=-0.0 size=      37KiB time=00:00:01.50 bitrate= 200.5kbits/s speed=1.48x "
+    "elapsed=0:00:01.01    \r";
+
+TEST(FfmpegSenderDiagnostics, ARefusedOutputOpenIsRecognisedAndNamedAsARefusal) {
+  EXPECT_TRUE(ffmpegRefusedOutputOpen(kShowRefusalStderr));
+  EXPECT_TRUE(ffmpegRefusedOutputOpen(kLiveFailureStderr));
+  EXPECT_FALSE(ffmpegRefusedOutputOpen(kStatsLine));
+  EXPECT_FALSE(ffmpegRefusedOutputOpen("[in#0/mpegts] Stream #0: not enough frames to estimate rate"));
+  EXPECT_FALSE(ffmpegRefusedOutputOpen(""));
+  const auto sentence = destinationRefusedSentence("rtmp");
+  EXPECT_EQ(sentence.rfind("The RTMP destination refused the connection.", 0), 0u) << sentence;
+  EXPECT_NE(sentence.find("stream key"), std::string::npos) << sentence;
+}
+
+// #759: only FFmpeg's transcode loop prints the stats line, and FFmpeg opens
+// every output before that loop. A refusal, the input probe's warnings and an
+// empty file are all "not open yet".
+TEST(FfmpegSenderDiagnostics, OnlyTheStatsProgressLineMeansTheOutputIsOpen) {
+  EXPECT_TRUE(ffmpegStderrShowsProgress(kStatsLine));
+  EXPECT_TRUE(ffmpegStderrShowsProgress(std::string("[mpegts] warning\n") + kStatsLine));
+  // Stream copy (GPU-direct) and an HLS muxer without a file size print N/A fields.
+  EXPECT_TRUE(ffmpegStderrShowsProgress("frame=  60 fps=0.0 q=-1.0 size=N/A time=00:00:01.00 bitrate=N/A speed=N/A"));
+  EXPECT_FALSE(ffmpegStderrShowsProgress(kShowRefusalStderr));
+  EXPECT_FALSE(ffmpegStderrShowsProgress("[in#0/mpegts] Stream #0: not enough frames to estimate rate; consider increasing probesize"));
+  EXPECT_FALSE(ffmpegStderrShowsProgress(""));
+}
+
 }  // namespace

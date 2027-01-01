@@ -347,6 +347,117 @@ TEST(MediaFoundationGpuVideoEncoder, RequestIdrProducesAnotherDecodableH264Frame
 TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureHevcRoundTripMuxesWithoutBFrames) { runRoundTrip("hevc", "hevc", true); }
 TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureAv1RoundTrip) { runRoundTrip("av1", "obu", true); }
 
+// #565: how big are GPU-direct access units at the stream's real size and rate,
+// for a still picture and for one that changes every frame? The near-empty AV1
+// units (~54 bytes) were measured on the fake engine's near-static gradient;
+// H.264 gets padded to its CBR rate by H264CbrFiller and AV1 gets no filler. A
+// still picture SHOULD cost almost nothing; a changing one must not.
+struct PayloadMeasure {
+  int chunks = 0;
+  int keyframes = 0;
+  double meanInterBytes = 0;
+};
+
+static corevideo::modules::VideoFrame makeNoiseSourceFrame(int64_t frameNumber, uint32_t seed) {
+  corevideo::modules::VideoFrame frame;
+  constexpr int kW = 480, kH = 270;
+  frame.participantId = "test";
+  frame.width = frame.pixelWidth = kW;
+  frame.height = frame.pixelHeight = kH;
+  frame.naturalWidth = kW;
+  frame.naturalHeight = kH;
+  frame.pixelStride = kW * 4;
+  frame.timestampMs = frameNumber * 16;
+  frame.frameId = frameNumber;
+  auto pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(kW) * kH * 4, 0xFF);
+  uint32_t x = seed * 2654435761u + 1u;
+  for (size_t i = 0; i < pixels->size(); i += 4) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    (*pixels)[i + 0] = static_cast<uint8_t>(x);
+    (*pixels)[i + 1] = static_cast<uint8_t>(x >> 8);
+    (*pixels)[i + 2] = static_cast<uint8_t>(x >> 16);
+  }
+  frame.pixels = std::move(pixels);
+  return frame;
+}
+
+static std::optional<PayloadMeasure> measurePayload(const char* codec, bool changing) {
+  auto encoder = corevideo::modules::createMediaFoundationGpuVideoEncoder();
+  if (!encoder) return std::nullopt;
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  if (!compositor) return std::nullopt;
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.sceneId = plan.renderPlanId = "payload-measure";
+  plan.width = 1920;
+  plan.height = 1080;
+  plan.fps = 60;
+  plan.skipCpuReadback = true;
+  plan.fullProgramReadback = true;
+  corevideo::modules::CompositorRenderPlanLayer layer;
+  layer.layerId = "route:test";
+  layer.kind = "participant-video";
+  layer.participantId = "test";
+  layer.sourceId = "zoom:test";
+  layer.rect = {0.f, 0.f, 1.f, 1.f};
+  layer.borderStyle = "none";
+  plan.layers.push_back(layer);
+  const auto start = std::chrono::steady_clock::now();
+  auto source = [&](int64_t i) {
+    return changing ? makeNoiseSourceFrame(start.time_since_epoch().count() + i, static_cast<uint32_t>(i + 1))
+                    : makeNoiseSourceFrame(start.time_since_epoch().count() + i, 7u);
+  };
+  (void)compositor->render(plan, {source(0)});
+  std::mutex mutex;
+  PayloadMeasure m;
+  double interBytes = 0;
+  int inter = 0;
+  auto sink = [&](const corevideo::modules::GpuEncodedChunk& chunk) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++m.chunks;
+    if (chunk.keyframe) ++m.keyframes;
+    else { interBytes += static_cast<double>(chunk.size); ++inter; }
+  };
+  corevideo::modules::GpuVideoEncoderConfig config{1920, 1080, 60, 6000, 2.0, "cbr", "high"};
+  config.codec = codec;
+  if (!encoder->start(config, sink)) return std::nullopt;
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  for (int64_t i = 1; i <= 180; ++i) {
+    const auto frame = compositor->render(plan, {source(i)});
+    corevideo::modules::GpuVideoEncoderFrame f;
+    f.publishedFrameNumber = frame.encoderSharedTexture.publishedFrameNumber;
+    f.sharedHandleHex = frame.encoderSharedTexture.sharedHandleHex;
+    f.width = frame.encoderSharedTexture.width;
+    f.height = frame.encoderSharedTexture.height;
+    f.frameNumber = frame.frameNumber;
+    (void)encoder->submit(f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  encoder->stop();
+  std::lock_guard<std::mutex> lock(mutex);
+  m.meanInterBytes = inter ? interBytes / inter : 0;
+  return m;
+}
+
+TEST(MediaFoundationGpuVideoEncoder, Av1PayloadFollowsThePictureAt1080p60) {
+  const double budget = 6'000'000.0 / 8.0 / 60.0;  // bytes per frame at the configured rate
+  for (const char* codec : {"hevc", "av1"}) {
+    const auto still = measurePayload(codec, false);
+    const auto moving = measurePayload(codec, true);
+    if (!still || !moving) {
+      std::fprintf(stderr, "MISSING_EVIDENCE: %s hardware encoder unavailable; payload not measured\n", codec);
+      continue;
+    }
+    std::fprintf(stderr,
+                 "[payload-measure] codec=%s still: chunks=%d mean-inter=%.0f B | moving: chunks=%d mean-inter=%.0f B"
+                 " (budget %.0f B/frame)\n",
+                 codec, still->chunks, still->meanInterBytes, moving->chunks, moving->meanInterBytes, budget);
+    EXPECT_GE(moving->chunks, 150) << codec;
+    EXPECT_GE(moving->meanInterBytes, 0.5 * budget)
+        << codec << ": a picture that changes every frame was encoded near-empty (#565)";
+  }
+}
+
 TEST(MediaFoundationGpuVideoEncoder, HevcRepeatedStartStopWithoutProducerIsBounded) {
   MAKE_MEDIA_FOUNDATION_GPU_ENCODER_OR_SKIP();
   corevideo::modules::GpuVideoEncoderConfig config{320, 180, 60, 6000, 2.0, "cbr", "high"};

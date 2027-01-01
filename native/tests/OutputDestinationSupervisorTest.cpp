@@ -1601,3 +1601,208 @@ TEST(OutputDestinationSupervisorPolicy, AWedgedVideoPathWithAudioStillFlowingIsR
   EXPECT_TRUE(restarted) << "a wedged video path was not restarted";
   EXPECT_FALSE(reported) << "a wedged video path was reported as a merely stuck writer";
 }
+
+// ===========================================================================
+// #1316: a destination that fails the same way on every retry gives up
+// ===========================================================================
+
+TEST(TransportRestartFloor, TheLadderIsSpentAfterFiveFailedRunsAndOnlyAClearRestoresIt) {
+  TransportRestartFloor floor;
+  std::int64_t now = 0;
+  for (int attempt = 1; attempt <= OutputDestinationSupervisorPolicy::kMaxConsecutiveFailures; ++attempt) {
+    ASSERT_FALSE(floor.exhausted()) << "attempt " << attempt;
+    floor.noteOpened(now);
+    floor.noteAccepted(now + 400);  // a doomed run still takes a few frames
+    floor.noteFailure(now + 500);
+    now += 500 + OutputDestinationSupervisorPolicy::backoffMsForFailureCount(attempt - 1);
+  }
+  EXPECT_TRUE(floor.exhausted());
+  floor.clear();
+  EXPECT_FALSE(floor.exhausted());
+  EXPECT_TRUE(floor.mayOpenAt(0));
+}
+
+TEST(TransportRestartFloor, AHealthyRunReturnsTheBudgetSoARecoveringLinkIsNeverGivenUpOn) {
+  TransportRestartFloor floor;
+  std::int64_t now = 0;
+  // Four failures, then a run that holds for the healthy-run window: the ladder
+  // starts over, and the destination keeps being retried for as long as it
+  // keeps coming back.
+  for (int cycle = 0; cycle < 20; ++cycle) {
+    for (int attempt = 0; attempt < OutputDestinationSupervisorPolicy::kMaxConsecutiveFailures - 1; ++attempt) {
+      floor.noteOpened(now);
+      floor.noteFailure(now + 500);
+      now += 60'500;
+    }
+    floor.noteOpened(now);
+    floor.noteAccepted(now + OutputDestinationSupervisorPolicy::kHealthyRunMs);
+    floor.noteFailure(now + OutputDestinationSupervisorPolicy::kHealthyRunMs + 1);
+    now += OutputDestinationSupervisorPolicy::kHealthyRunMs + 5'000;
+    ASSERT_FALSE(floor.exhausted()) << "cycle " << cycle;
+  }
+}
+
+TEST(OutputDestinationSupervisorPolicy, AnAdapterWhoseOwnLadderIsSpentIsGivenUpOnWithItsSentence) {
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  auto o = activeObservation(1'000, 21, "failed", kAdapterRetriesExhaustedCode);
+  o.lastError = "The RTMP destination refused the connection. Stopped retrying after 5 failed attempts in a row.";
+  const auto first = policy.observe(o);
+  EXPECT_EQ(first.action, SupervisorAction::GiveUp);
+  EXPECT_EQ(first.reason, o.lastError);
+  EXPECT_TRUE(policy.gaveUp());
+  o.nowMs = 1'250;
+  const auto second = policy.observe(o);
+  EXPECT_EQ(second.action, SupervisorAction::None) << "give-up is announced once";
+  EXPECT_EQ(second.reason, o.lastError);
+  policy.reset(2'000);
+  EXPECT_FALSE(policy.gaveUp()) << "an operator re-arm clears it";
+  EXPECT_TRUE(policy.giveUpReason().empty());
+}
+
+// The acceptance shape, composed from the two real authorities: the adapter's
+// floor (which re-opens the transport) and the supervisor policy (which reads
+// what the adapter publishes), on the supervisor's 250 ms cadence. Every run
+// accepts ~21 units into FFmpeg's pipe and dies 0.4 s later - exactly the
+// 2026-12-31 capture - so the progress that used to end every stand-off is
+// present on every attempt.
+TEST(OutputDestinationSupervisor, ADestinationThatDiesTheSameWayEveryRunGivesUpWithinTheLadder) {
+  TransportRestartFloor floor;
+  OutputDestinationSupervisorPolicy policy;
+  policy.onGenerationStarted(0);
+  std::int64_t now = 0;
+  std::int64_t units = 0;
+  int opens = 0;
+  std::int64_t runOpenedAt = -1;
+  std::int64_t gaveUpAt = -1;
+  std::string code = "waiting-for-frame";
+  std::string status = "starting";
+  for (int tick = 0; tick < 4 * 60 * 15 && gaveUpAt < 0; ++tick) {  // 15 minutes, the show's window
+    now += 250;
+    // --- the adapter's tick ---
+    if (runOpenedAt >= 0) {
+      if (now - runOpenedAt < 500) {
+        units += 11;  // ~21 units over the run, as captured
+        status = "starting";
+        code = "encoder-input-accepted";
+        floor.noteAccepted(now);
+      } else {
+        floor.noteFailure(now);
+        runOpenedAt = -1;
+        status = "failed";
+        code = "destination-refused";
+      }
+    } else if (floor.exhausted()) {
+      status = "failed";
+      code = kAdapterRetriesExhaustedCode;
+    } else if (floor.mayOpenAt(now)) {
+      floor.noteOpened(now);
+      runOpenedAt = now;
+      ++opens;
+      units = 0;  // a new FFmpeg: the counters start over
+    } else {
+      status = "failed";
+      code = "ffmpeg-retry-backoff";
+    }
+    // --- the supervisor's tick ---
+    auto o = activeObservation(now, units, status.c_str(), code.c_str());
+    o.lastError = "The RTMP destination refused the connection.";
+    const auto decision = policy.observe(o);
+    if (decision.action == SupervisorAction::GiveUp) gaveUpAt = now;
+    if (decision.action == SupervisorAction::Restart) policy.onGenerationStarted(now);
+  }
+  ASSERT_GE(gaveUpAt, 0) << "retried for 15 minutes without giving up (the #1316 defect); opens=" << opens;
+  EXPECT_EQ(opens, OutputDestinationSupervisorPolicy::kMaxConsecutiveFailures);
+  // The ladder's own budget: 5 + 10 + 20 + 40 s of rungs plus each run's life.
+  EXPECT_LE(gaveUpAt, 75'000 + 5 * 1'000) << "gave up at " << gaveUpAt << " ms";
+  EXPECT_TRUE(policy.gaveUp());
+}
+
+// #1316 + #759 on the REAL sender: a destination that refuses every connect
+// (127.0.0.1:1). The sender's clock is the elapsedMs MediaCore hands it, so the
+// test jumps it past each rung instead of waiting 75 s; the FFmpeg children are
+// real. Proves, in order: the refusal is named as one, the sender never reads
+// "live" (nothing ever connected), it stops re-opening after the ladder's five
+// attempts and publishes the give-up code, and an operator stop/start re-arms it.
+TEST(RtmpOutputSender, ARefusedDestinationIsNamedNeverLiveAndGivenUpOnAfterFiveAttempts) {
+#if COREVIDEO_WITH_RTMP_OUTPUT
+  std::error_code missing;
+  if (!std::filesystem::exists(std::filesystem::path("C:\\ffmpeg\\bin") / "ffmpeg.exe", missing)) {
+    std::fprintf(stderr,
+                 "[  SKIPPED ] RtmpOutputSender.ARefusedDestinationIsNamedNeverLiveAndGivenUpOnAfterFiveAttempts"
+                 " (ffmpeg absent at C:\\ffmpeg\\bin) - this test did NOT run\n");
+    return;
+  }
+  auto sender = createRtmpOutputSender();
+  ASSERT_NE(sender, nullptr);
+  ProgramFrame frame{64, 36, 2, 7, "refused", "d3d11"};
+  frame.programFullBgra.width = 64;
+  frame.programFullBgra.height = 36;
+  frame.programFullBgra.bgra.assign(64u * 36u * 4u, 0x10);
+  OutputDestinationSettings settings;
+  settings.id = "rtmp";
+  settings.label = "RTMP";
+  settings.protocol = "rtmp";
+  settings.url = "rtmp://127.0.0.1:1/live";
+  settings.streamKey = "refused-key";
+  settings.ffmpegBinDirectory = "C:\\ffmpeg\\bin";
+  settings.videoCodec = "h264";
+
+  double virtualMs = 0;
+  std::vector<double> opens;
+  double lastStartedAtMs = -1;
+  bool sawRefusal = false;
+  bool everLive = false;
+  OutputSender record;
+  const auto wallDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  while (std::chrono::steady_clock::now() < wallDeadline) {
+    const auto session = sender->sync({"rtmp"}, &frame, virtualMs, {settings});
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    virtualMs += 16;
+    if (session.senders.empty()) continue;
+    record = session.senders.front();
+    if (record.lastResultCode == "ffmpeg-missing" || record.lastResultCode == "runtime-missing") {
+      std::fprintf(stderr, "[  SKIPPED ] (%s) - this test did NOT run\n", record.lastResultCode.c_str());
+      return;
+    }
+    if (record.startedAtMs != lastStartedAtMs) {
+      lastStartedAtMs = record.startedAtMs;
+      opens.push_back(record.startedAtMs);
+    }
+    everLive = everLive || record.status == "live" || record.destinationHealth == "ok";
+    if (record.lastResultCode == "destination-refused") {
+      sawRefusal = true;
+      EXPECT_EQ(record.lastError.rfind("The RTMP destination refused the connection.", 0), 0u) << record.lastError;
+      EXPECT_EQ(record.lastError.find("refused-key"), std::string::npos) << "the stream key leaked";
+    }
+    if (record.lastResultCode == "ffmpeg-retry-backoff") virtualMs += 61'000;  // past any rung
+    if (record.lastResultCode == kAdapterRetriesExhaustedCode) break;
+  }
+  ASSERT_EQ(record.lastResultCode, kAdapterRetriesExhaustedCode)
+      << "still retrying after " << opens.size() << " opens";
+  EXPECT_EQ(opens.size(), static_cast<std::size_t>(OutputDestinationSupervisorPolicy::kMaxConsecutiveFailures));
+  EXPECT_TRUE(sawRefusal) << "the refused connect was never named as one; last error: " << record.lastError;
+  EXPECT_FALSE(everLive) << "#759: a sender that never connected read live";
+  EXPECT_NE(record.lastError.find("Stopped retrying after 5 failed attempts"), std::string::npos) << record.lastError;
+  EXPECT_EQ(record.status, "failed");
+
+  // Spent means spent: a minute later it still has not re-opened.
+  for (int i = 0; i < 20; ++i) {
+    virtualMs += 61'000;
+    const auto session = sender->sync({"rtmp"}, &frame, virtualMs, {settings});
+    ASSERT_FALSE(session.senders.empty());
+    EXPECT_EQ(session.senders.front().startedAtMs, lastStartedAtMs) << "re-opened after giving up";
+    EXPECT_EQ(session.senders.front().lastResultCode, kAdapterRetriesExhaustedCode);
+  }
+  // The operator stops and starts the stream: a fresh budget, opened at once.
+  (void)sender->sync({}, nullptr, virtualMs, {settings});
+  virtualMs += 16;
+  const auto restarted = sender->sync({"rtmp"}, &frame, virtualMs, {settings});
+  ASSERT_FALSE(restarted.senders.empty());
+  EXPECT_NE(restarted.senders.front().lastResultCode, kAdapterRetriesExhaustedCode);
+  EXPECT_NE(restarted.senders.front().startedAtMs, lastStartedAtMs) << "stop/start did not re-open";
+  (void)sender->sync({}, nullptr, virtualMs + 16, {settings});
+#else
+  EXPECT_TRUE(true) << "Needs the RTMP sender.";
+#endif
+}

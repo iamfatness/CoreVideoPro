@@ -194,4 +194,44 @@ inline void replaceAll(std::string& text, const std::string& needle, const std::
   return generic + " ffmpeg: " + redactedTail;
 }
 
+namespace detail {
+inline std::string lowercaseCopy(std::string text) {
+  for (auto& ch : text) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return text;
+}
+}  // namespace detail
+
+/// #1316: FFmpeg could not open its output at all - the destination refused the
+/// connection (RTMP/SRT connect, DNS, a rejected stream key: YouTube closes the
+/// socket and FFmpeg says "I/O error"). FFmpeg opens its output before it reads
+/// a single frame, and "Error opening output" is the one phrase it uses for
+/// every one of those (owner show 2026-12-31 21:06, repeated for 15 minutes).
+[[nodiscard]] inline bool ffmpegRefusedOutputOpen(const std::string& stderrText) {
+  const auto text = detail::lowercaseCopy(stderrText);
+  return text.find("error opening output") != std::string::npos;
+}
+
+/// The core's own lead sentence for that case, in place of "FFmpeg stdin write
+/// failed": the pipe broke BECAUSE the far end refused, and that is what the
+/// operator can act on. FFmpeg's words still follow it.
+[[nodiscard]] inline std::string destinationRefusedSentence(const std::string& destination) {
+  std::string name = destination;
+  for (auto& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  if (name.empty()) name = "stream";
+  return "The " + name + " destination refused the connection. Check the stream key and that the destination is accepting a stream.";
+}
+
+/// #759: FFmpeg has opened its output and is muxing. FFmpeg opens every output
+/// (the RTMP/SRT connect, an SRT listener's caller) before its transcode loop,
+/// and only that loop prints the `-stats` progress line ("frame= ... size= ...
+/// time= ... speed=..."). Until this line appears FFmpeg may have accepted
+/// frames into its input pipe without being connected to anything - the state
+/// that read "Live" while the sender was still connecting.
+[[nodiscard]] inline bool ffmpegStderrShowsProgress(const std::string& stderrText) {
+  const auto text = detail::lowercaseCopy(stderrText);
+  const auto time = text.find("time=");
+  if (time == std::string::npos) return false;
+  return text.find("speed=", time) != std::string::npos;
+}
+
 }  // namespace corevideo::modules

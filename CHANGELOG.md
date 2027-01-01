@@ -12,6 +12,26 @@ All notable changes to CoreVideo Pro are documented here. The format follows
   Settings, and the SRT input passphrase on Sources, show as dots; hold the eye button to check
   one. A screen share or a capture of Settings no longer shows them.
 
+### Streaming
+
+- **Fixed: a stream that fails the same way every time now stops retrying** (#1316). After
+  five failed attempts in a row (about a minute and a half) the destination stops and says
+  why, with "Stopped retrying after 5 failed attempts in a row." Stop and start the stream to
+  try again, or change its settings. Before, a destination YouTube refused was retried every
+  10 to 60 seconds for as long as the stream was on.
+- **A refused connection now reads as one** (#1316). When the destination turns the
+  connection away (a stream key it rejects, nothing listening), the stream status starts with
+  "The RTMP destination refused the connection." instead of "FFmpeg stdin write failed".
+- **Fixed: a stream read Live while it was still connecting** (#759). An RTMP, SRT or HLS
+  destination now reads Starting until it has actually connected, then Live.
+
+### Output
+
+- **50 fps is no longer offered on Windows** (#1310). Program runs at 60 frames a second, so a
+  50 fps canvas, stream or recording showed five of every six pictures with uneven motion.
+  The choices are 24, 30 and 60 fps, as on the Mac. A show saved at 50 fps opens at 60, the
+  rate its outputs actually ran at.
+
 ## [1.6.1] - 2026-12-31
 
 ### Security

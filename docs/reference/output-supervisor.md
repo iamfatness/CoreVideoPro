@@ -45,6 +45,18 @@ its own supervisor thread.
   `source-name-invalid`, `runtime-missing`, `ffmpeg-missing`, `*-output-unavailable`), and an
   **unknown code is RETRYABLE** — guessing "terminal" would silently stop protecting a
   destination, which is the failure this exists to prevent.
+- **The adapter's own restart authority gives up too (#1316).** The RTMP/SRT/HLS sender
+  re-opens its own FFmpeg transport through `TransportRestartFloor`, and the supervisor stands
+  off while it serves that backoff (`ffmpeg-retry-backoff`). Until January 2027 the floor
+  retried at its 60 s top rung forever, and the few units every doomed run accepted into
+  FFmpeg's pipe ended each stand-off, so neither authority ever gave up: the owner's show of
+  2026-12-31 retried a refused YouTube connect for 15 minutes. The floor now holds the house
+  give-up as well: after 5 consecutive failed runs (none a 30 s healthy run) it stops
+  re-opening and publishes `ffmpeg-retries-exhausted` with its sentence, which the supervisor
+  takes as its own give-up (`isAdapterGaveUpResultCode`). A stream stop/start, `recover` or a
+  settings change clears it. A run whose FFmpeg never opened its output ("Error opening
+  output") is named `destination-refused`, and its sentence leads with "The RTMP destination
+  refused the connection." instead of the broken stdin pipe.
 - **Give-up is LOUD, never a private opinion.** The supervisor rewrites the published sender
   record to `status: failed` / `lastResultCode: "supervisor-gave-up"` with its reason, so
   `core::SenderLifecyclePolicy` (which reads `status`/`destinationHealth`) reports it as

@@ -1257,6 +1257,11 @@ struct OutputSender {
   };
   std::optional<LastStop> lastStop;
   int retryCount = 0;
+  // #759: the FFmpeg senders' own word on whether their transport is open
+  // (FFmpeg reported its output open this run). false while a launched child
+  // is still connecting - frames accepted into its pipe are not yet on any
+  // wire. Unset for adapters that cannot say (NDI) and while nothing runs.
+  std::optional<bool> transportOpen;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the
   // snapshot omits the key rather than publishing a constant.
